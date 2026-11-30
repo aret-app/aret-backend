@@ -56,6 +56,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
 | aret-identity / aret-tracks / aret-places | built from this repo | `:8081` / `:8082` / `:8083` |
 | Gateway + test web app (Caddy) | `caddy:2.11-alpine` | **http://127.0.0.1:8080** |
+| Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `ghcr.io/valhalla/valhalla-scripted:3.9.3` | `:8002` |
 | Uptime Kuma (status of every service; monitors in [dev/uptime-kuma](dev/uptime-kuma/README.md)) | `louislam/uptime-kuma:2.5.12-slim-rootless` | **http://127.0.0.1:3001** |
 
 Requirements: Docker with Compose (e.g. `brew install colima docker docker-compose`, then `colima start`).
@@ -248,6 +249,36 @@ distance, climb, difficulty, routes up and down). **Only the tours are on the ma
 start; pick one to focus it and open its detail card (elevation chart coloured by difficulty, green T to
 purple EEA, with a hover marker on the map; climbs and descents, places along the way, GPX download), and Clear brings the map back. `GET /v1/routes?near=` (the whole network
 around a place) stays for the later "design your own route" mode.
+
+### Plan your own route
+`POST /v1/plan` with `{"points": [[lon, lat], …], "round_trip": false, "max_sac": 3}`: a route from the
+first point through the others to the last, over **every path, track and road** (Valhalla, ADR-0006), or back
+to the start with `round_trip`. `POST /v1/plan/gpx` gives the same route as GPX.
+
+- **Difficulty:** OSM's `sac_scale`. `max_sac` (1–6, default 3: T3 demanding mountain hiking) is the hardest
+  allowed; Valhalla never routes over harder paths. Stretches without a grade are `road`, `track` or `path`.
+- **Answer:** length, climb, DIN 33466 time, the hardest grade, the line, and **the same detail as a tour**:
+  profile every 50 m with positions, difficulty stretch by stretch, climbs, highest/lowest, places passed.
+- **Elevation:** TINITALY from aret-maps' terrain tiles (`TERRAIN_TILES`), smoothed like the catalogue, so a
+  planned route and a tour over the same trail climb the same metres.
+- **Round trip:** the way back is Valhalla's alternative sharing the least of the way out
+  (`shared_back_pct`).
+- **Errors:** 422 when a point is more than 500 m from any path or road, or nothing joins the points within
+  the allowed grade; 503 when the routing service isn't running (`ROUTING_URL` unset or down).
+
+Example: Foce del Piglionico → Pania della Croce is 3.9 km, +816 m, 3 h 20, hardest T3; back to the start
+by another way, 7.9 km and 5 h 55.
+
+**Running it locally:** Valhalla is in the Compose profile `routing` and needs aret-maps' cut of the pilot
+region:
+
+```bash
+../aret-maps/scripts/build-routing.sh          # out/routing/pilot.osm.pbf (needs osmium-tool)
+docker compose --profile routing up -d         # first start builds the routing graph (~2 min)
+```
+
+The test console's **Plan your own route** card adds points from the place search or by clicking the map
+("Pick on the map"), reorders and removes them, and shows the route with the tour detail card.
 
 ## Account deletion (GDPR right to erasure)
 `DELETE /v1/account` on aret-identity (aret-backend#13); the test console has a **Delete my account** button.

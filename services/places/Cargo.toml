@@ -15,6 +15,7 @@ flate2.workspace = true
 geo.workspace = true
 geo-types.workspace = true
 gpx.workspace = true
+png.workspace = true
 # HTTPS: the catalogue is downloaded from Cloudflare Pages
 reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true

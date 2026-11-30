@@ -1,5 +1,7 @@
 // Aret test console: service status, Kratos accounts (browser flows) and API calls.
-import { TOUR_COLORS, clearTours, markTourPoint, showHillshade, showRoutes, showTours, showTrack, showWaypoints } from "./map.js";
+import {
+  TOUR_COLORS, clearTours, markTourPoint, onPlanClick, showHillshade, showPlan, showRoutes, showTours, showTrack, showWaypoints,
+} from "./map.js";
 
 // Everything goes through the gateway (dev/gateway/Caddyfile):
 //   /kratos/*  → Ory Kratos public API      /api/<service>/*  → our Rust services
@@ -733,11 +735,22 @@ const km = (metres) => `${(metres / 1000).toFixed(1)} km`;
 function showTourDetail(tour) {
   $("#tour-detail").hidden = false;
   $("#tour-detail-title").textContent = tour.title;
-  $("#tour-gpx").href = `${PLACES}/${tour.gpx}`;
+  // A tour's GPX is a link; a planned route's is a POST (download), passed as a function
+  const gpxLink = $("#tour-gpx");
+  if (typeof tour.gpx === "function") {
+    gpxLink.href = "#";
+    gpxLink.onclick = (event) => {
+      event.preventDefault();
+      tour.gpx();
+    };
+  } else {
+    gpxLink.href = `${PLACES}/${tour.gpx}`;
+    gpxLink.onclick = null;
+  }
+  const shape = tour.shapeLabel ?? (tour.shape === "loop" ? "loop" : "out & back");
   $("#tour-stats").textContent =
     `⏱ ${hoursMinutes(tour.duration_min)} · ${km(tour.length_m)} · ↗ ${tour.ascent_m} m · ↘ ${tour.descent_m} m · ` +
-    `highest ${tour.highest?.ele ?? tour.ele_max} m · lowest ${tour.lowest?.ele ?? "?"} m · ${tour.difficulty} · ` +
-    `${tour.shape === "loop" ? "loop" : "out & back"}`;
+    `highest ${tour.highest?.ele ?? tour.ele_max} m · lowest ${tour.lowest?.ele ?? "?"} m · ${tour.difficulty ?? "not graded"} · ${shape}`;
 
   const slopes = [
     ...tour.climbs.map((s) => ({ ...s, kind: "↗ climb" })),
@@ -786,9 +799,14 @@ function showTourDetail(tour) {
     .join("");
 }
 
-// Elevation chart colours: a ramp from easy (green) to hard (purple); grey = not recorded in OSM.
+// Elevation chart colours: a ramp from easy (green) to hard (purple), for the CAI grades of tours and
+// the SAC grades (T1–T6) of planned routes; grey = not recorded in OSM, blue-grey roads, brown tracks.
 // The map keeps each tour in its own colour.
-const GRADE_COLORS = { T: "#2e9d4b", E: "#d4b106", EE: "#e8590c", EEA: "#8e44ad", unknown: "#8a8a8a" };
+const GRADE_COLORS = {
+  T: "#2e9d4b", E: "#d4b106", EE: "#e8590c", EEA: "#8e44ad",
+  T1: "#2e9d4b", T2: "#8cb82b", T3: "#d4b106", T4: "#e8590c", T5: "#c92a2a", T6: "#8e44ad",
+  road: "#6b8299", track: "#a5876a", path: "#8a8a8a", unknown: "#8a8a8a",
+};
 const gradeColor = (grade) => GRADE_COLORS[grade?.startsWith("EEA") ? "EEA" : grade] ?? GRADE_COLORS.unknown;
 
 /**
@@ -929,4 +947,163 @@ $("#tours-clear").addEventListener("click", () => {
   $("#routes-legend").hidden = !$("#show-routes").checked;
   $("#tour-detail").hidden = true;
   clearTours($("#show-routes").checked);
+});
+
+// ---------------------------------------------------------------- plan your own route (POST /v1/plan)
+
+const planner = { points: [], picking: false, timer: null, request: 0 };
+let planSearchTimer = null;
+
+function planMessage(text, kind = "") {
+  const element = $("#plan-message");
+  element.textContent = text;
+  element.className = `message ${kind}`;
+}
+
+function renderPlanPoints() {
+  const list = $("#plan-points");
+  const last = planner.points.length - 1;
+  list.replaceChildren(
+    ...planner.points.map((point, index) => {
+      const item = document.createElement("li");
+      const label = index === 0 ? "S" : index === last ? "F" : String(index);
+      const role = index === 0 ? "start" : index === last ? ($("#plan-round").checked ? "turn back" : "destination") : "via";
+      item.innerHTML =
+        `<span class="plan-label">${label}</span><span class="plan-name">${escapeHtml(point.name)} <small>${role}</small></span>` +
+        `<button type="button" class="ghost" data-move="-1" title="Earlier"${index === 0 ? " disabled" : ""}>↑</button>` +
+        `<button type="button" class="ghost" data-move="1" title="Later"${index === last ? " disabled" : ""}>↓</button>` +
+        `<button type="button" class="ghost" data-remove title="Remove">✕</button>`;
+      item.querySelectorAll("[data-move]").forEach((button) =>
+        button.addEventListener("click", () => {
+          const to = index + Number(button.dataset.move);
+          [planner.points[index], planner.points[to]] = [planner.points[to], planner.points[index]];
+          planChanged();
+        }),
+      );
+      item.querySelector("[data-remove]").addEventListener("click", () => {
+        planner.points.splice(index, 1);
+        planChanged();
+      });
+      return item;
+    }),
+  );
+  $("#plan-clear").hidden = planner.points.length === 0;
+}
+
+function addPlanPoint(name, position) {
+  if (planner.points.length >= 12) return planMessage("At most 12 points.", "bad");
+  planner.points.push({ name, position });
+  planChanged();
+}
+
+// Re-plan shortly after the last change, so moving several points plans once
+function planChanged() {
+  renderPlanPoints();
+  showPlan(planner.points);
+  clearTimeout(planner.timer);
+  if (planner.points.length < 2) {
+    planMessage(planner.points.length ? "Add another point." : "");
+    return;
+  }
+  planner.timer = setTimeout(planRoute, 300);
+}
+
+function planBody() {
+  return {
+    points: planner.points.map((point) => point.position),
+    round_trip: $("#plan-round").checked,
+    max_sac: Number($("#plan-sac").value),
+  };
+}
+
+async function planRoute() {
+  const request = ++planner.request;
+  planMessage("Planning…");
+  const response = await fetch(`${PLACES}/v1/plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(planBody()),
+  });
+  logRequest("POST", `${PLACES}/v1/plan`, response.status);
+  const data = await response.json().catch(() => null);
+  if (request !== planner.request) return; // a newer plan is on its way
+  if (!response.ok) {
+    showPlan(planner.points);
+    return planMessage(data?.detail ?? `Planning failed (HTTP ${response.status}).`, "bad");
+  }
+  const route = data.route;
+  const names = planner.points.map((point) => point.name);
+  planMessage(
+    `${km(route.length_m)}, ↗ ${route.ascent_m} m, ${hoursMinutes(route.duration_min)}` +
+      (route.shared_back_pct != null ? ` · way back ${100 - route.shared_back_pct}% different from the way out` : "") +
+      `. Data © OpenStreetMap contributors (ODbL), elevation TINITALY.`,
+    "ok",
+  );
+  showPlan(planner.points, route.geometry, true);
+  showTourDetail({
+    ...route,
+    title: `${names[0]} → ${names.at(-1)}${route.round_trip ? " and back" : ""}`,
+    shapeLabel: route.round_trip ? "round trip" : "one way",
+    gpx: downloadPlanGpx,
+  });
+}
+
+async function downloadPlanGpx() {
+  const response = await fetch(`${PLACES}/v1/plan/gpx`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(planBody()),
+  });
+  logRequest("POST", `${PLACES}/v1/plan/gpx`, response.status);
+  if (!response.ok) return planMessage(`GPX download failed (HTTP ${response.status}).`, "bad");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(await response.blob());
+  link.download = "aret-planned-route.gpx";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+$("#plan-search").addEventListener("input", (event) => {
+  clearTimeout(planSearchTimer);
+  const query = event.currentTarget.value.trim();
+  if (query.length < 2) return $("#plan-results").replaceChildren();
+  planSearchTimer = setTimeout(async () => {
+    const result = await call("GET", `${PLACES}/v1/places?q=${encodeURIComponent(query)}`);
+    const list = $("#plan-results");
+    list.replaceChildren();
+    if (!result.ok) return planMessage(result.data?.detail ?? `Search failed (HTTP ${result.status}).`, "bad");
+    for (const place of result.data.places) {
+      const item = document.createElement("li");
+      const ele = place.ele != null ? ` · ${Math.round(place.ele)} m` : "";
+      item.innerHTML = `<button type="button" class="ghost"><strong>${escapeHtml(place.name)}</strong> <small>${escapeHtml(place.type)}${ele}</small></button>`;
+      item.querySelector("button").addEventListener("click", () => {
+        list.replaceChildren();
+        $("#plan-search").value = "";
+        addPlanPoint(place.name, place.position);
+      });
+      list.append(item);
+    }
+  }, 250);
+});
+
+$("#plan-pick").addEventListener("click", (event) => {
+  planner.picking = !planner.picking;
+  event.currentTarget.setAttribute("aria-pressed", String(planner.picking));
+  event.currentTarget.textContent = planner.picking ? "Picking: click the map" : "Pick on the map";
+  onPlanClick(
+    planner.picking
+      ? ([lon, lat]) => addPlanPoint(`Point ${lat.toFixed(4)}, ${lon.toFixed(4)}`, [lon, lat])
+      : null,
+  );
+});
+
+$("#plan-round").addEventListener("change", planChanged);
+$("#plan-sac").addEventListener("change", planChanged);
+
+$("#plan-clear").addEventListener("click", () => {
+  planner.points = [];
+  planner.request++;
+  planChanged();
+  $("#tour-detail").hidden = true;
+  showWaypoints([]);
 });

@@ -6,7 +6,7 @@ use std::time::Duration;
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
 use aret_places::catalogue::{self, Source};
-use aret_places::db;
+use aret_places::{db, plan, terrain};
 
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8083;
@@ -35,7 +35,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     // Build the tours' trail network as soon as a catalogue is there, not on a user's request
-    let state = aret_places::AppState::new(pool.clone());
+    // Route planning (Valhalla, ADR-0006) is optional: without ROUTING_URL, /v1/plan answers 503
+    let routing = match std::env::var(plan::ROUTING_ENV) {
+        Ok(url) => Some(plan::Routing::new(&url)?),
+        Err(_) => None,
+    };
+    let terrain_location =
+        std::env::var(terrain::TERRAIN_ENV).unwrap_or_else(|_| terrain::DEFAULT_TERRAIN.to_owned());
+    let terrain = terrain::Terrain::new(&terrain_location)?;
+    tracing::info!(routing = routing.is_some(), terrain = %terrain_location, "route planning");
+    let state = aret_places::AppState::new(pool.clone()).with_planning(routing, terrain);
     let tours = std::sync::Arc::clone(&state.tours);
     tokio::spawn(async move { tours.keep_warm(pool, Duration::from_secs(15)).await });
 

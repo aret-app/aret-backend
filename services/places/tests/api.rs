@@ -369,3 +369,33 @@ async fn a_tour_detail_has_a_profile_to_hover_and_a_gpx() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     db.drop_database().await;
 }
+
+#[tokio::test]
+async fn planning_without_a_routing_engine_answers_503_and_checks_input() {
+    let Some(db) = loaded_db().await else { return };
+    let post = |body: &'static str| {
+        let router: Router = aret_places::router(aret_places::AppState::new(db.pool.clone()));
+        async move {
+            let request = Request::post("/v1/plan")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .expect("valid request");
+            router
+                .oneshot(request)
+                .await
+                .expect("router never fails")
+                .status()
+        }
+    };
+    // No ROUTING_URL in tests: a clear 503, not a crash
+    assert_eq!(
+        post(r#"{"points":[[10.34,44.05],[10.32,44.03]]}"#).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    // Malformed JSON is refused before anything else
+    assert_eq!(
+        post(r#"{"points":"here"}"#).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    db.drop_database().await;
+}

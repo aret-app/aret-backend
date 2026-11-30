@@ -306,7 +306,20 @@ for (const layer of ROUTE_LAYERS) {
   map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
 }
 
+// While the planner is picking points, a click adds a point instead of opening a route's details
+let planClick = null;
+
+/** Sends map clicks ([lon, lat]) to `handler` instead of showing route details; null stops. */
+export function onPlanClick(handler) {
+  planClick = handler;
+  map.getCanvas().style.cursor = handler ? "crosshair" : "";
+}
+
 map.on("click", (event) => {
+  if (planClick) {
+    planClick([event.lngLat.lng, event.lngLat.lat]);
+    return;
+  }
   const [feature] = map.queryRenderedFeatures(event.point, { layers: ROUTE_LAYERS });
   if (!feature) {
     map.setFilter("route-selected", ["==", ["get", "osm_id"], -1]);
@@ -502,6 +515,46 @@ export async function clearTours(showRoutesAgain) {
   for (const layer of BASE_ROUTE_LAYERS) {
     map.setLayoutProperty(layer, "visibility", showRoutesAgain ? "visible" : "none");
   }
+}
+
+const PLAN_COLOR = "#ff5717";
+
+async function ensurePlanLayers() {
+  await ensureDetailLayers();
+  if (map.getSource("plan-line")) return;
+  const empty = { type: "FeatureCollection", features: [] };
+  map.addSource("plan-line", {
+    type: "geojson",
+    data: empty,
+    attribution:
+      'Planned routes © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap contributors</a> (ODbL), ' +
+      'routing <a href="https://github.com/valhalla/valhalla" target="_blank">Valhalla</a>',
+  });
+  map.addSource("plan-points", { type: "geojson", data: empty });
+  map.addLayer({ id: "plan-casing", type: "line", source: "plan-line", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#fff", "line-width": 8 } }, "tour-waypoints");
+  map.addLayer({ id: "plan-line", type: "line", source: "plan-line", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": PLAN_COLOR, "line-width": 4.5 } }, "tour-waypoints");
+  map.addLayer({ id: "plan-points", type: "circle", source: "plan-points", paint: { "circle-radius": 10, "circle-color": "#222", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
+  map.addLayer({ id: "plan-point-labels", type: "symbol", source: "plan-points", layout: { "text-field": ["get", "label"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true }, paint: { "text-color": "#fff" } });
+}
+
+/**
+ * Shows the planner's points (start "S", waypoints 1, 2 …, destination "F") and, when there is one,
+ * the planned route (GeoJSON LineString); zooms to the route when `fit` is set.
+ */
+export async function showPlan(points, geometry = null, fit = false) {
+  await ensurePlanLayers();
+  map.getSource("plan-points").setData({
+    type: "FeatureCollection",
+    features: points.map((point, index) => ({
+      type: "Feature",
+      properties: { label: index === 0 ? "S" : index === points.length - 1 && points.length > 1 ? "F" : String(index) },
+      geometry: { type: "Point", coordinates: point.position },
+    })),
+  });
+  map.getSource("plan-line").setData(
+    geometry ? { type: "Feature", properties: {}, geometry } : { type: "FeatureCollection", features: [] },
+  );
+  if (fit && geometry) map.fitBounds(boundsOf(geometry.coordinates), { padding: 50, maxZoom: 15, duration: 800 });
 }
 
 /** Shows or hides the hillshade. */

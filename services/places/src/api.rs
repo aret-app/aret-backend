@@ -31,7 +31,7 @@ const ATTRIBUTION: &str = "© OpenStreetMap contributors";
 const LICENSE: &str = "ODbL-1.0";
 
 /// Credit, licence and data dates for a response; 503 before the first catalogue is loaded.
-async fn data_info(pool: &PgPool) -> Result<Value, ApiError> {
+pub(crate) async fn data_info(pool: &PgPool) -> Result<Value, ApiError> {
     let row: Option<(OffsetDateTime, Option<OffsetDateTime>)> =
         sqlx::query_as("SELECT built_at, osm_data_at FROM catalogue")
             .fetch_optional(pool)
@@ -519,22 +519,40 @@ async fn find_tour(
 }
 
 /// `GET /v1/tours/detail?to=&from=`: everything a tour's detail card shows, only numbers and data
-/// (no generated text). The summary of the list plus the elevation profile every 50 m with the
-/// position of each sample (`[distance_m, ele, lon, lat]`: hovering the chart can mark the spot on
-/// the map), the difficulty stretch by stretch, highest and lowest points, the long climbs and
-/// descents, and the named places passed.
+/// (no generated text). The summary of the list plus [`track_card`].
 pub async fn tour_detail(
     State(pool): State<PgPool>,
     State(cache): State<std::sync::Arc<TourCache>>,
     Query(query): Query<TourQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let (found, tour) = find_tour(&pool, &cache, &query).await?;
+    let track = crate::detail::track(&tour);
+    let mut card = tour_summary(&tour, &query.to, &found.place_name);
+    if let (Value::Object(card), Value::Object(details)) =
+        (&mut card, track_card(&track, &found.index.landmarks))
+    {
+        card.extend(details);
+    }
+    card["gpx"] = Value::from(format!("v1/tours/gpx?to={}&from={}", query.to, query.from));
+    Ok(Json(json!({
+        "place": found.place,
+        "tour": card,
+        "data": found.data,
+    })))
+}
+
+/// The detail of a walked line, shared by tours and planned routes: the elevation profile every
+/// 50 m with the position of each sample (`[distance_m, ele, lon, lat]`: hovering the chart can mark
+/// the spot on the map), the difficulty stretch by stretch, highest and lowest points, the long
+/// climbs and descents, and the named places passed.
+pub(crate) fn track_card(
+    track: &crate::detail::Track,
+    landmarks: &crate::detail::Landmarks,
+) -> Value {
     use crate::detail;
 
-    let (found, tour) = find_tour(&pool, &cache, &query).await?;
-    let track = detail::track(&tour);
-    let samples = detail::samples(&track);
+    let samples = detail::samples(track);
     let (climbs, descents) = detail::slopes(&samples);
-    let waypoints = detail::waypoints(&samples, &found.index.landmarks);
     let round_1 = |v: f64| (v * 10.0).round() / 10.0;
     let round_6 = |v: f64| (v * 1e6).round() / 1e6;
     let point = |sample: &detail::Sample| {
@@ -553,51 +571,40 @@ pub async fn tour_detail(
             "max_gradient_pct": round_1(slope.max_gradient_pct),
         })
     };
-
-    let mut card = tour_summary(&tour, &query.to, &found.place_name);
-    card["difficulties"] = detail::difficulties(&track)
-        .iter()
-        .map(|g| {
-            json!({
-                "from_m": g.from_m.round(),
-                "to_m": g.to_m.round(),
-                "difficulty": g.difficulty,
-            })
-        })
-        .collect();
-    card["profile"] = json!({
-        "step_m": detail::SAMPLE_STEP_M,
-        "columns": ["distance_m", "ele", "lon", "lat"],
-        "samples": samples
+    let mut card = json!({
+        "difficulties": detail::difficulties(track)
             .iter()
-            .map(|s| [s.distance_m.round(), round_1(s.ele), round_6(s.position.0), round_6(s.position.1)])
+            .map(|g| json!({ "from_m": g.from_m.round(), "to_m": g.to_m.round(), "difficulty": g.difficulty }))
+            .collect::<Vec<_>>(),
+        "profile": {
+            "step_m": detail::SAMPLE_STEP_M,
+            "columns": ["distance_m", "ele", "lon", "lat"],
+            "samples": samples
+                .iter()
+                .map(|s| [s.distance_m.round(), round_1(s.ele), round_6(s.position.0), round_6(s.position.1)])
+                .collect::<Vec<_>>(),
+        },
+        "climbs": climbs.iter().map(slope).collect::<Vec<_>>(),
+        "descents": descents.iter().map(slope).collect::<Vec<_>>(),
+        "waypoints": detail::waypoints(&samples, landmarks)
+            .iter()
+            .map(|w| {
+                json!({
+                    "id": w.landmark.id,
+                    "name": w.landmark.name,
+                    "kind": w.landmark.kind,
+                    "ele": w.landmark.ele.map(f64::round),
+                    "distance_m": w.distance_m.round(),
+                    "position": [w.landmark.position.0, w.landmark.position.1],
+                })
+            })
             .collect::<Vec<_>>(),
     });
     if let Some((highest, lowest)) = detail::extremes(&samples) {
         card["highest"] = point(&highest);
         card["lowest"] = point(&lowest);
     }
-    card["climbs"] = climbs.iter().map(slope).collect();
-    card["descents"] = descents.iter().map(slope).collect();
-    card["waypoints"] = waypoints
-        .iter()
-        .map(|w| {
-            json!({
-                "id": w.landmark.id,
-                "name": w.landmark.name,
-                "kind": w.landmark.kind,
-                "ele": w.landmark.ele.map(f64::round),
-                "distance_m": w.distance_m.round(),
-                "position": [w.landmark.position.0, w.landmark.position.1],
-            })
-        })
-        .collect();
-    card["gpx"] = Value::from(format!("v1/tours/gpx?to={}&from={}", query.to, query.from));
-    Ok(Json(json!({
-        "place": found.place,
-        "tour": card,
-        "data": found.data,
-    })))
+    card
 }
 
 /// `GET /v1/tours/gpx?to=&from=`: the round trip as GPX 1.1, one track with elevations, the named
@@ -607,15 +614,34 @@ pub async fn tour_gpx(
     State(cache): State<std::sync::Arc<TourCache>>,
     Query(query): Query<TourQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let (found, tour) = find_tour(&pool, &cache, &query).await?;
+    let title = format!("{} from {}", found.place_name, tour.start.name);
+    let track = crate::detail::track(&tour);
+    let file_name: String = format!("{}-{}", query.to, query.from)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    gpx_response(
+        &title,
+        &track,
+        &found.index.landmarks,
+        &format!("aret-tour-{file_name}.gpx"),
+    )
+}
+
+/// A walked line as a GPX 1.1 download: one track with elevations, the named places passed as
+/// waypoints, the OpenStreetMap and TINITALY credits.
+pub(crate) fn gpx_response(
+    title: &str,
+    track: &crate::detail::Track,
+    landmarks: &crate::detail::Landmarks,
+    file_name: &str,
+) -> Result<impl IntoResponse + use<>, ApiError> {
     use crate::detail;
     use gpx::{Gpx, GpxVersion, Link, Metadata, Track, TrackSegment, Waypoint};
 
-    let (found, tour) = find_tour(&pool, &cache, &query).await?;
-    let title = format!("{} from {}", found.place_name, tour.start.name);
-    let track = detail::track(&tour);
-    let samples = detail::samples(&track);
-    let elevations = detail::elevations(&track);
-
+    let samples = detail::samples(track);
+    let elevations = detail::elevations(track);
     let mut segment = TrackSegment::new();
     for (&(lon, lat), &ele) in track.line.iter().zip(&elevations) {
         let mut point = Waypoint::new(geo_types::Point::new(lon, lat));
@@ -623,9 +649,9 @@ pub async fn tour_gpx(
         segment.points.push(point);
     }
     let mut gpx_track = Track::new();
-    gpx_track.name = Some(title.clone());
+    gpx_track.name = Some(title.to_owned());
     gpx_track.segments.push(segment);
-    let waypoints = detail::waypoints(&samples, &found.index.landmarks)
+    let waypoints = detail::waypoints(&samples, landmarks)
         .into_iter()
         .map(|w| {
             let mut point = Waypoint::new(geo_types::Point::new(
@@ -642,7 +668,7 @@ pub async fn tour_gpx(
         version: GpxVersion::Gpx11,
         creator: Some("Aret".to_owned()),
         metadata: Some(Metadata {
-            name: Some(title),
+            name: Some(title.to_owned()),
             description: Some(format!(
                 "{ATTRIBUTION}, {LICENSE} (https://www.openstreetmap.org/copyright). Elevation \
                  TINITALY/INGV, CC BY 4.0."
@@ -660,19 +686,15 @@ pub async fn tour_gpx(
     };
     let mut bytes = Vec::new();
     gpx::write(&file, &mut bytes).map_err(|error| {
-        tracing::error!(%error, "writing tour GPX failed");
+        tracing::error!(%error, "writing GPX failed");
         ApiError::internal()
     })?;
-    let file_name: String = format!("{}-{}", query.to, query.from)
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
     Ok((
         [
             (CONTENT_TYPE, "application/gpx+xml".to_owned()),
             (
                 CONTENT_DISPOSITION,
-                format!("attachment; filename=\"aret-tour-{file_name}.gpx\""),
+                format!("attachment; filename=\"{file_name}\""),
             ),
         ],
         bytes,
@@ -727,7 +749,7 @@ impl TourCache {
         }
     }
 
-    async fn get(&self, pool: &PgPool) -> Result<std::sync::Arc<TourIndex>, ApiError> {
+    pub(crate) async fn get(&self, pool: &PgPool) -> Result<std::sync::Arc<TourIndex>, ApiError> {
         let version: String =
             sqlx::query_scalar("SELECT routes_sha256 || places_sha256 FROM catalogue")
                 .fetch_one(pool)
