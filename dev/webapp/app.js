@@ -1,5 +1,5 @@
 // Aret test console: service status, Kratos accounts (browser flows) and API calls.
-import { TOUR_COLORS, clearTours, markTourPoint, showRoutes, showTours, showTrack, showWaypoints } from "./map.js";
+import { TOUR_COLORS, clearTours, markTourPoint, showHillshade, showRoutes, showTours, showTrack, showWaypoints } from "./map.js";
 
 // Everything goes through the gateway (dev/gateway/Caddyfile):
 //   /kratos/*  → Ory Kratos public API      /api/<service>/*  → our Rust services
@@ -621,6 +621,8 @@ refreshStatus();
 refreshSession();
 
 // ---------------------------------------------------------------- pre-built routes on the map
+
+$("#show-hillshade").addEventListener("change", (event) => showHillshade(event.currentTarget.checked));
 
 $("#show-routes").addEventListener("change", (event) => {
   showRoutes(event.currentTarget.checked);

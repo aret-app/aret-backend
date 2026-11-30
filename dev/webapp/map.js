@@ -7,7 +7,7 @@ import {
   ScaleControl,
 } from "https://cdn.jsdelivr.net/npm/maplibre-gl@6.18.0/dist/maplibre-gl.mjs";
 
-const PILOT_BOUNDS = [9.29, 43.79, 11.38, 44.8]; // aret-maps/config/pilot-region.env
+const PILOT_BOUNDS = [9.29, 43.38, 11.38, 44.45]; // aret-maps/config/pilot-region.env
 const FONT = ["Noto Sans Regular"];
 const NAME = ["coalesce", ["get", "name:it"], ["get", "name"]];
 
@@ -50,6 +50,18 @@ const style = {
       attribution:
         '© <a href="https://openmaptiles.org/" target="_blank">OpenMapTiles</a> ' +
         '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap contributors</a>',
+    },
+    // Elevation for the hillshade: Terrain-RGB tiles that aret-maps builds from TINITALY (10 m);
+    // MapLibre computes the shading in the browser (aret-maps scripts/build-terrain.sh)
+    terrain: {
+      type: "raster-dem",
+      tiles: ["https://aret-tiles.pages.dev/terrain/{z}/{x}/{y}.png"],
+      tileSize: 512,
+      encoding: "mapbox",
+      minzoom: 5,
+      maxzoom: 12,
+      bounds: PILOT_BOUNDS,
+      attribution: 'Relief <a href="https://doi.org/10.13127/tinitaly/1.1" target="_blank">TINITALY/INGV</a> (CC BY 4.0)',
     },
     routes: {
       type: "vector",
@@ -115,6 +127,18 @@ const style = {
       "source-layer": "landuse",
       filter: ["in", ["get", "class"], ["literal", ["residential", "suburb", "neighbourhood"]]],
       paint: { "fill-color": "#e4ddd3" },
+    },
+    {
+      // Shading under roads, paths and labels: mountains stand out, the map stays readable
+      id: "hillshade",
+      type: "hillshade",
+      source: "terrain",
+      paint: {
+        "hillshade-exaggeration": ["interpolate", ["linear"], ["zoom"], 8, 0.6, 14, 0.35],
+        "hillshade-shadow-color": "#473b24",
+        "hillshade-highlight-color": "#ffffff",
+        "hillshade-accent-color": "#5c5038",
+      },
     },
     { id: "water", type: "fill", source: "aret", "source-layer": "water", paint: { "fill-color": "#a6c8e6" } },
     {
@@ -478,6 +502,12 @@ export async function clearTours(showRoutesAgain) {
   for (const layer of BASE_ROUTE_LAYERS) {
     map.setLayoutProperty(layer, "visibility", showRoutesAgain ? "visible" : "none");
   }
+}
+
+/** Shows or hides the hillshade. */
+export async function showHillshade(visible) {
+  await mapReady;
+  map.setLayoutProperty("hillshade", "visibility", visible ? "visible" : "none");
 }
 
 /** Shows or hides the pre-built routes. */

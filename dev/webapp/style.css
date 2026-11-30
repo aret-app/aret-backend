@@ -131,6 +131,7 @@ input[type="file"] { flex: 1; min-width: 0; }
 
 /* Pre-built routes on the map */
 .toggle { font-size: 0.9rem; display: flex; gap: 0.4rem; align-items: center; }
+.toggles { display: flex; gap: 1rem; flex-wrap: wrap; }
 .legend { font-size: 0.85rem; color: var(--muted, #666); margin: 0.5rem 0 0; line-height: 1.8; }
 .legend span { display: inline-flex; align-items: center; gap: 0.3rem; margin-right: 0.4rem; }
 .legend span[style]::before { content: ""; width: 18px; height: 4px; border-radius: 2px; background: var(--c); }
