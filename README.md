@@ -56,6 +56,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
 | aret-identity / aret-tracks / aret-places | built from this repo | `:8081` / `:8082` / `:8083` |
 | Gateway + test web app (Caddy) | `caddy:2.11-alpine` | **http://127.0.0.1:8080** |
+| Uptime Kuma (status of every service; monitors in [dev/uptime-kuma](dev/uptime-kuma/README.md)) | `louislam/uptime-kuma:2.5.12-slim-rootless` | **http://127.0.0.1:3001** |
 
 Requirements: Docker with Compose (e.g. `brew install colima docker docker-compose`, then `colima start`).
 
