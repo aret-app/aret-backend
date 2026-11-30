@@ -3,6 +3,7 @@
 #   scripts/dev-env.sh          once: creates .env and dev/secrets/ (passwords, JWT signing key)
 #   docker compose up -d        start everything (add --build after changing Rust code)
 #   http://127.0.0.1:8080       test web app (accounts, API calls, map)
+#   http://127.0.0.1:3001       Uptime Kuma: status of every service (dev/uptime-kuma/README.md)
 #   docker compose ps           status
 #   docker compose logs -f kratos
 #   docker compose down         stop (add -v to also delete all local data)
@@ -219,6 +220,15 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # ---------------------------------------------------------------- monitoring
+  uptime-kuma:   # http://127.0.0.1:3001 — status of every service (spec §9; monitors: dev/uptime-kuma/README.md)
+    image: louislam/uptime-kuma:2.5.12-slim-rootless   # MIT; "slim": no bundled MariaDB or Chromium
+    volumes:
+      - uptime-kuma-data:/app/data   # settings, monitors and history (SQLite)
+    ports:
+      - "127.0.0.1:3001:3001"
+    restart: unless-stopped
+
   # ---------------------------------------------------------------- test web app
   gateway:   # http://127.0.0.1:8080 — test web app + /kratos, /api/identity, /api/tracks, /api/places
     image: caddy:2.11-alpine
@@ -242,3 +252,4 @@ volumes:
   postgres-data:
   nats-data:
   rustfs-data:
+  uptime-kuma-data:
