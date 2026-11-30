@@ -224,8 +224,13 @@
       <figure class="elevation">
         <svg id="elevation-chart" role="img" aria-label="Elevation profile"></svg>
         <p id="elevation-legend" class="legend"></p>
-        <figcaption class="hint">Elevation along the tour (TINITALY/INGV, CC BY 4.0), coloured by difficulty
-          from OpenStreetMap: CAI grade (T–EEA) for tours, SAC grade (T1–T6) for planned routes. Move over the chart to see the spot on the map.</figcaption>
+        <div class="chart-mode toggles">
+          <label class="toggle"><input type="radio" name="chart-color" value="steepness" checked> Colour by steepness</label>
+          <label class="toggle"><input type="radio" name="chart-color" value="difficulty"> Colour by difficulty</label>
+        </div>
+        <figcaption class="hint">Elevation (TINITALY/INGV, CC BY 4.0). Colour: steepness, the absolute gradient over
+          ~250 m. The strip under the chart: difficulty from OpenStreetMap, CAI grade (T–EEA) for tours, SAC
+          grade (T1–T6) for planned routes. Move over the chart to see the spot on the map.</figcaption>
       </figure>
       <div class="tour-columns">
         <div>

@@ -471,13 +471,20 @@ async function ensureDetailLayers() {
     id: "tour-waypoints",
     type: "circle",
     source: "tour-waypoints",
-    paint: { "circle-radius": 4, "circle-color": "#ffffff", "circle-stroke-color": "#333", "circle-stroke-width": 1.5 },
+    paint: { "circle-radius": 9, "circle-color": "#ffffff", "circle-stroke-color": "#333", "circle-stroke-width": 1.5 },
+  });
+  map.addLayer({
+    id: "tour-waypoint-numbers",
+    type: "symbol",
+    source: "tour-waypoints",
+    layout: { "text-field": ["get", "number"], "text-font": FONT, "text-size": 11, "text-allow-overlap": true, "text-ignore-placement": true },
+    paint: { "text-color": "#222" },
   });
   map.addLayer({
     id: "tour-waypoint-names",
     type: "symbol",
     source: "tour-waypoints",
-    layout: { "text-field": ["get", "name"], "text-font": FONT, "text-size": 11, "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true },
+    layout: { "text-field": ["get", "name"], "text-font": FONT, "text-size": 11, "text-offset": [0, 1.3], "text-anchor": "top", "text-optional": true },
     paint: { "text-color": "#222", "text-halo-color": "#fff", "text-halo-width": 1.5 },
   });
   map.addLayer({
@@ -493,7 +500,12 @@ export async function showWaypoints(waypoints) {
   await ensureDetailLayers();
   map.getSource("tour-waypoints").setData({
     type: "FeatureCollection",
-    features: waypoints.map((w) => ({ type: "Feature", properties: { name: w.name }, geometry: { type: "Point", coordinates: w.position } })),
+    // Numbered in the order they're passed, as in the card's "Along the way" list
+    features: waypoints.map((w, index) => ({
+      type: "Feature",
+      properties: { name: w.name, number: String(index + 1) },
+      geometry: { type: "Point", coordinates: w.position },
+    })),
   });
 }
 
