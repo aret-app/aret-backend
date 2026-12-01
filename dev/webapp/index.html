@@ -205,13 +205,8 @@
       </div>
       <div id="map"></div>
       <p class="legend" id="routes-legend">
-        Routes from OpenStreetMap (CAI trails), colour = difficulty:
-        <span style="--c:#2e9d4b">T</span>
-        <span style="--c:#d7301f">E</span>
-        <span style="--c:#1f3a93">EE</span>
-        <span style="--c:#7b3fa0">EEA</span>
-        <span style="--c:#8a8a8a">unknown</span>
-        · <span class="dashed">dashed</span> = incomplete (gaps not joined). Click a route for details.
+        <span style="--c:#d7301f">Marked trails</span> from OpenStreetMap ·
+        <span class="dashed">dashed</span> = incomplete (gaps not joined). Click a route for its details and difficulty.
       </p>
     </section>
 
@@ -221,16 +216,12 @@
         <a id="tour-gpx" class="button ghost" href="#">Download GPX</a>
       </div>
       <p id="tour-stats" class="tour-stats"></p>
+      <p id="tour-grades" class="tour-grades"></p>
       <figure class="elevation">
         <svg id="elevation-chart" role="img" aria-label="Elevation profile"></svg>
         <p id="elevation-legend" class="legend"></p>
-        <div class="chart-mode toggles">
-          <label class="toggle"><input type="radio" name="chart-color" value="steepness" checked> Colour by steepness</label>
-          <label class="toggle"><input type="radio" name="chart-color" value="difficulty"> Colour by difficulty</label>
-        </div>
-        <figcaption class="hint">Elevation (TINITALY/INGV, CC BY 4.0). Colour: steepness, the absolute gradient over
-          ~250 m. The strip under the chart: difficulty from OpenStreetMap, CAI grade (T–EEA) for tours, SAC
-          grade (T1–T6) for planned routes. Move over the chart to see the spot on the map.</figcaption>
+        <figcaption class="hint">Elevation (TINITALY/INGV, CC BY 4.0), coloured by steepness: the absolute gradient
+          over ~250 m. Move over the chart to see the spot on the map.</figcaption>
       </figure>
       <div class="tour-columns">
         <div>

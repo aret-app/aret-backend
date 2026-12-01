@@ -103,9 +103,10 @@ edit a file and reload the page.
   villages as cards; only those tours are on the map, and picking one focuses it and opens its detail
   card: elevation chart (move over it to see the spot on the map), climbs, places along the way, GPX
 - **Map:** the pilot tiles from `aret-tiles.pages.dev` with a first outdoor style (MapLibre GL JS 6), plus
-  the **pre-built routes** (OpenStreetMap hiking relations, aret-app/aret-maps#4, rebuilt weekly): colour =
-  difficulty (T, E, EE, EEA, unknown), dashed = incomplete (gaps never joined), CAI numbers along the
-  lines; click a route for its details and a link to OpenStreetMap; a checkbox hides them
+  the **pre-built routes** (OpenStreetMap hiking relations, aret-app/aret-maps#4, rebuilt weekly) in one
+  colour, the red of CAI waymarks; dashed = incomplete (gaps never joined), CAI numbers along the lines;
+  click a route for its details (difficulty included) and a link to OpenStreetMap; a checkbox hides them.
+  Difficulty isn't shown in colours: a tour's or planned route's overview lists the km of each grade
 - **Requests:** every call the page makes, with its status
 
 The gateway ([dev/gateway/Caddyfile](dev/gateway/Caddyfile)) puts everything on one address, so the
@@ -246,8 +247,9 @@ Route labels: "CAI 126" for CAI trails; other routes by name (e.g. "Fosco Marain
 
 The test console's **Find tours** box uses it: type a place, pick it, and see its tours as cards (time,
 distance, climb, difficulty, routes up and down). **Only the tours are on the map**, numbered from their
-start; pick one to focus it and open its detail card (elevation chart coloured by difficulty, green T to
-purple EEA, with a hover marker on the map; climbs and descents, places along the way, GPX download), and Clear brings the map back. `GET /v1/routes?near=` (the whole network
+start; pick one to focus it and open its detail card (overview with the km of each difficulty grade; elevation
+chart coloured by steepness, with a hover marker on the map; climbs and descents, places along the way, GPX
+download), and Clear brings the map back. `GET /v1/routes?near=` (the whole network
 around a place) stays for the later "design your own route" mode.
 
 ### Plan your own route
