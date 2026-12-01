@@ -1,8 +1,8 @@
-# Local gateway: the test web app and every API on ONE address, http://127.0.0.1:8080,
-# like the production gateway (spec §6.2). One origin means the browser needs no CORS rules
-# and Kratos's login cookies just work.
+# Local gateway: every API on ONE address, http://127.0.0.1:8080, like the production gateway
+# (spec §6.2). The client is aret-app; its web dev server (http://127.0.0.1:5600) is the one other
+# origin allowed to call with cookies.
 #
-#   /                → test web app (dev/webapp/)
+#   /health          → the gateway itself answers
 #   /kratos/*        → Ory Kratos public API
 #   /api/identity/*  → aret-identity
 #   /api/tracks/*    → aret-tracks
@@ -51,7 +51,7 @@
 			events 1200
 			window 1m
 		}
-		# Everything else of the APIs (the test page's own files are not limited)
+		# Everything else of the APIs
 		zone api {
 			match {
 				path /api/* /kratos/*
@@ -69,11 +69,10 @@
 		respond `{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"too many requests from this address; wait and try again"}` 429
 	}
 
-	# Local development pages on other ports may call the APIs with cookies: the console from VS Code
-	# Live Server ("Go Live", http://127.0.0.1:5500) and the Flutter app's web dev server
-	# (aret-app, http://127.0.0.1:5600). Only these exact origins; use 127.0.0.1, not localhost, or
-	# the login cookies count as third-party and the browser drops them.
-	@devOrigin header_regexp devOrigin Origin ^http://127\.0\.0\.1:(5500|5600)$
+	# The Flutter app's web dev server (aret-app, http://127.0.0.1:5600) may call the APIs with
+	# cookies. Only this exact origin; use 127.0.0.1, not localhost, or the login cookies count as
+	# third-party and the browser drops them.
+	@devOrigin header_regexp devOrigin Origin ^http://127\.0\.0\.1:5600$
 	header @devOrigin {
 		Access-Control-Allow-Origin "{re.devOrigin.0}"
 		Access-Control-Allow-Credentials "true"
@@ -86,7 +85,7 @@
 	# Browsers ask permission first ("preflight") for JSON POSTs; answer it here
 	@devOriginPreflight {
 		method OPTIONS
-		header_regexp Origin ^http://127\.0\.0\.1:(5500|5600)$
+		header_regexp Origin ^http://127\.0\.0\.1:5600$
 	}
 	handle @devOriginPreflight {
 		respond 204
@@ -111,9 +110,12 @@
 	handle_path /api/weather/* {
 		reverse_proxy weather:8080
 	}
+	# For Uptime Kuma: the gateway runs and routes
+	handle /health {
+		respond "ok" 200
+	}
 	handle {
-		header Cache-Control "no-store"   # always load the latest version while developing
-		root * /srv/webapp
-		file_server
+		header Content-Type application/problem+json
+		respond `{"type":"about:blank","title":"Not Found","status":404,"detail":"no API at this path"}` 404
 	}
 }

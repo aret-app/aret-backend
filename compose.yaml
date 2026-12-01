@@ -2,7 +2,7 @@
 #
 #   scripts/dev-env.sh          once: creates .env and dev/secrets/ (passwords, JWT signing key)
 #   docker compose up -d        start everything (add --build after changing Rust code)
-#   http://127.0.0.1:8080       test web app (accounts, API calls, map)
+#   http://127.0.0.1:8080       gateway: every API on one address (the client is aret-app)
 #   http://127.0.0.1:3001       Uptime Kuma: status of every service (dev/uptime-kuma/README.md)
 #   docker compose ps           status
 #   docker compose logs -f kratos
@@ -308,15 +308,14 @@ services:
       - "127.0.0.1:3001:3001"
     restart: unless-stopped
 
-  # ---------------------------------------------------------------- test web app
-  gateway:   # http://127.0.0.1:8080 — test web app + /kratos, /api/identity, /api/tracks, /api/places, /api/weather
+  # ---------------------------------------------------------------- gateway
+  gateway:   # http://127.0.0.1:8080 — /kratos, /api/identity, /api/tracks, /api/places, /api/weather
     build:
       context: dev/gateway   # Caddy + the rate-limit module (dev/gateway/Dockerfile)
     image: aret-gateway:dev
     pull_policy: build
     volumes:
       - ./dev/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./dev/webapp:/srv/webapp:ro
     ports:
       - "127.0.0.1:8080:8080"
     depends_on:

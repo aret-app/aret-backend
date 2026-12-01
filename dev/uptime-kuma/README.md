@@ -21,7 +21,7 @@ Inside the stack, services are reached by their Compose name (`identity`, `place
 
 | Name | Type | Address | Checks |
 |---|---|---|---|
-| Gateway | HTTP(s) | `http://gateway:8080/` | the gateway and test console answer |
+| Gateway | HTTP(s) | `http://gateway:8080/health` | the gateway answers |
 | aret-identity | HTTP(s) | `http://identity:8080/health` | service up |
 | aret-tracks | HTTP(s) | `http://tracks:8080/health` | service up |
 | aret-places | HTTP(s) | `http://places:8080/health` | service up |

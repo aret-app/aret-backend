@@ -8,19 +8,19 @@ version: v26.2.0
 
 serve:
   public:
-    # Reached through the local gateway (dev/gateway/Caddyfile), same address as the test web app,
+    # Reached through the local gateway (dev/gateway/Caddyfile), the same address as every API,
     # so browser login cookies work. Port 4433 stays open for curl and the iOS Simulator.
     base_url: http://127.0.0.1:8080/kratos/
   admin:
     base_url: http://127.0.0.1:4434/
 
 selfservice:
-  # Browser flows (cookies + CSRF) serve the test web app at http://127.0.0.1:8080 (dev/webapp/).
-  # The iOS app uses the API flows (/self-service/*/api, session tokens) instead.
-  default_browser_return_url: http://127.0.0.1:8080/
+  # Browser flows (cookies + CSRF) serve aret-app's web build, locally its dev server at
+  # http://127.0.0.1:5600; the app asks for JSON, so these pages are only reached from links in
+  # emails. Phones use the API flows (/self-service/*/api, session tokens) instead.
+  default_browser_return_url: http://127.0.0.1:5600/
   allowed_return_urls:
-    - http://127.0.0.1:8080
-    - http://127.0.0.1:5500   # the console opened with VS Code Live Server
+    - http://127.0.0.1:5600
 
   methods:
     password:
@@ -33,9 +33,9 @@ selfservice:
 
   flows:
     error:
-      ui_url: http://127.0.0.1:8080/?flow-error
+      ui_url: http://127.0.0.1:5600/?flow-error
     settings:
-      ui_url: http://127.0.0.1:8080/?settings
+      ui_url: http://127.0.0.1:5600/?settings
       # Changing the password needs a recent login (e.g. the one recovery just created)
       privileged_session_max_age: 15m
       after:
@@ -79,9 +79,9 @@ selfservice:
             # password loses access (aret-backend#15)
             - hook: revoke_active_sessions
     login:
-      ui_url: http://127.0.0.1:8080/?login
+      ui_url: http://127.0.0.1:5600/?login
     registration:
-      ui_url: http://127.0.0.1:8080/?registration
+      ui_url: http://127.0.0.1:5600/?registration
       after:
         password:
           hooks:
@@ -125,12 +125,12 @@ selfservice:
     verification:
       enabled: true
       use: code
-      ui_url: http://127.0.0.1:8080/?verification
+      ui_url: http://127.0.0.1:5600/?verification
     recovery:
       # Forgot password: email → one-time code → signed in → settings flow sets a new password
       enabled: true
       use: code
-      ui_url: http://127.0.0.1:8080/?recovery
+      ui_url: http://127.0.0.1:5600/?recovery
       lifespan: 1h
       # Privacy: same answer for every address, and no email to addresses without an account,
       # so nobody can find out who has an Aret account
