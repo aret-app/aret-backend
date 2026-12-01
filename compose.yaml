@@ -19,6 +19,7 @@ services:
     # the postgis/postgis image has no ARM build.
     build: dev/postgres
     image: aret-postgres:dev
+    restart: unless-stopped # come back after Docker or Colima restarts, like the services
     pull_policy: build
     environment:
       POSTGRES_USER: postgres
@@ -63,6 +64,7 @@ services:
 
   valkey:   # cache and rate limits only: no persistence
     image: valkey/valkey:9.0-alpine
+    restart: unless-stopped
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     ports:
       - "127.0.0.1:6379:6379"
@@ -74,6 +76,7 @@ services:
 
   nats:   # event bus, ADR-0009
     image: nats:2.15-alpine
+    restart: unless-stopped
     command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
     volumes:
       - nats-data:/data
@@ -88,6 +91,7 @@ services:
 
   rustfs:   # S3-compatible file storage for local development (replaces discontinued MinIO)
     image: rustfs/rustfs:1.0.5
+    restart: unless-stopped
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?run scripts/dev-env.sh}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?run scripts/dev-env.sh}
@@ -100,6 +104,7 @@ services:
 
   mailpit:   # catches every email the stack sends; nothing leaves your computer
     image: axllent/mailpit:v1.33
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8025:8025"   # web UI (SMTP 1025 stays inside the stack)
 
