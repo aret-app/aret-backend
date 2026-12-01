@@ -16,7 +16,7 @@ use crate::radar::{self, LAYER};
 use crate::region::TileId;
 use crate::route;
 use crate::schema::{
-    Credit, ForecastAnswer, ForecastHour, RadarAnswer, RadarFrame, RouteRainAnswer,
+    Credit, ForecastAnswer, ForecastHour, LegendStep, RadarAnswer, RadarFrame, RouteRainAnswer,
     RouteRainRequest,
 };
 
@@ -49,6 +49,7 @@ pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
         max_zoom: *radar::ZOOMS.end(),
         bounds: state.region.bounds(),
         stale: state.radar.is_stale(OffsetDateTime::now_utc()),
+        legend: LegendStep::scale(),
         data: radar_credit(&state),
     })
 }

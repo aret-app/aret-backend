@@ -5,7 +5,7 @@
 //! ```text
 //! forecast.json            the grid
 //! forecast-calls.json      [[unix seconds, calls], …] of the last 24 hours
-//! radar/<YYYYMMDDhhmm>/<z>-<x>-<y>.png
+//! radar-blue/<YYYYMMDDhhmm>/<z>-<x>-<y>.png   repainted in Aret's scale (crate::palette)
 //! ```
 //!
 //! Files are written to a temporary name and renamed, so a crash never leaves half a file. A file
@@ -27,7 +27,10 @@ use crate::region::TileId;
 pub const DATA_DIR_ENV: &str = "WEATHER_DATA_DIR";
 const GRID_FILE: &str = "forecast.json";
 const CALLS_FILE: &str = "forecast-calls.json";
-const RADAR_DIR: &str = "radar";
+/// Frames in Aret's blue scale. Frames saved before it (`radar/`, Radar-DPC's colours) are deleted
+/// at start, so an animation never mixes the two.
+const RADAR_DIR: &str = "radar-blue";
+const OLD_RADAR_DIR: &str = "radar";
 
 /// The data folder.
 #[derive(Debug, Clone)]
@@ -39,6 +42,10 @@ impl Store {
     /// Uses `dir`, creating it if needed.
     pub fn try_new(dir: &Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir.join(RADAR_DIR))?;
+        let old = dir.join(OLD_RADAR_DIR);
+        if old.is_dir() {
+            std::fs::remove_dir_all(old)?;
+        }
         Ok(Self {
             dir: dir.to_owned(),
         })
@@ -225,7 +232,10 @@ mod tests {
     #[tokio::test]
     async fn keeps_radar_frames_and_drops_old_ones() {
         let dir = folder("radar");
+        // Frames in Radar-DPC's colours from before the repainting are dropped
+        std::fs::create_dir_all(dir.join(OLD_RADAR_DIR).join("202612010900")).expect("old frame");
         let store = Store::try_new(&dir).expect("store");
+        assert!(!dir.join(OLD_RADAR_DIR).exists());
         let frame = |time: OffsetDateTime| Frame {
             time,
             tiles: HashMap::from([(

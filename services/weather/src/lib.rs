@@ -15,6 +15,7 @@ pub mod api;
 pub mod budget;
 pub mod demo;
 pub mod forecast;
+pub mod palette;
 pub mod radar;
 pub mod region;
 pub mod route;

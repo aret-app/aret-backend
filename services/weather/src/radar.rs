@@ -4,7 +4,7 @@
 //! Its public WMTS tile service serves only the latest picture, so weather-svc fetches the few
 //! tiles over the region every 5 minutes and keeps the last two hours itself: the app gets an
 //! animation, and the Protezione Civile sees one fetch per tile per 5 minutes however many hikers
-//! look (ADR-0018). Tiles are passed on unchanged.
+//! look (ADR-0018). Tiles are repainted in Aret's blue rain scale ([`crate::palette`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::RwLock;
@@ -174,7 +174,7 @@ impl RadarSource {
         if !bytes.starts_with(b"\x89PNG") {
             return Err(fail("not a PNG".to_owned()));
         }
-        Ok(bytes)
+        crate::palette::recolour_dpc(&bytes).map_err(|e| fail(e.to_string()))
     }
 
     /// Every tile over `region`, as a frame at `time`; fails if any tile fails (no half frames).
