@@ -121,9 +121,14 @@ services:
       DSN: postgres://kratos:${KRATOS_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
       SECRETS_COOKIE: '["${KRATOS_COOKIE_SECRET:?run scripts/dev-env.sh}"]'
       SECRETS_CIPHER: '["${KRATOS_CIPHER_SECRET:?run scripts/dev-env.sh}"]'
-      # Secret of the identity-svc web hook (first after-registration hook in kratos.yml). Only
-      # this one value can come from the environment: Kratos can't read the hooks list from one.
+      # Secret of each identity-svc web hook; the number is the hook's position in its list in
+      # kratos.yml (registration: username check, then registration; settings profile: check,
+      # then changed). Only these values come from the environment: Kratos can't read a hooks
+      # list from one.
       SELFSERVICE_FLOWS_REGISTRATION_AFTER_PASSWORD_HOOKS_0_CONFIG_AUTH_CONFIG_VALUE: ${KRATOS_WEBHOOK_SECRET:?run scripts/dev-env.sh}
+      SELFSERVICE_FLOWS_REGISTRATION_AFTER_PASSWORD_HOOKS_1_CONFIG_AUTH_CONFIG_VALUE: ${KRATOS_WEBHOOK_SECRET:?run scripts/dev-env.sh}
+      SELFSERVICE_FLOWS_SETTINGS_AFTER_PROFILE_HOOKS_0_CONFIG_AUTH_CONFIG_VALUE: ${KRATOS_WEBHOOK_SECRET:?run scripts/dev-env.sh}
+      SELFSERVICE_FLOWS_SETTINGS_AFTER_PROFILE_HOOKS_1_CONFIG_AUTH_CONFIG_VALUE: ${KRATOS_WEBHOOK_SECRET:?run scripts/dev-env.sh}
     volumes:
       - ./dev/kratos:/etc/config/kratos:ro
       # Private key for session JWTs (scripts/dev-env.sh); never in git

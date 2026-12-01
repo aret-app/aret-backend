@@ -319,6 +319,26 @@ The test page's own files aren't limited, and services calling each other inside
 Uptime Kuma) don't go through the gateway. **Behind Cloudflare** (ADR-0019) Caddy must list Cloudflare's
 addresses as `trusted_proxies`, or hikers would share the limits of a few Cloudflare addresses.
 
+## Usernames
+Every account has a **username**, chosen at registration (ADR-0021): a public name for the few interactions
+between hikers to come, and a second way to log in (email **or** username).
+
+- **Format:** 3–30 lowercase letters, digits, dots and underscores, starting and ending with a letter or
+  digit; reserved words (`admin`, `aret`, `support`, …) refused. The console lowercases as you type.
+- **Unique:** it's a Kratos login identifier ([identity schema](dev/kratos/identity.schema.json)), so Kratos
+  refuses a taken name.
+- **30-day rules**, checked by identity-svc's web hook before Kratos saves a name (registration and
+  settings), with a message next to the field:
+  - one change every 30 days, except one right after registering (to fix a typo);
+  - a released name (renamed away, or the account erased) stays reserved for 30 days, so nobody can
+    pose as its previous owner.
+- **History** in identity-svc (`usernames` table). The registration and change hooks record each name, and
+  the catch-up loop reconciles from Kratos if a call was lost. identity-svc reads only the username, never
+  the email.
+
+Accounts created before usernames existed can still log in by email; Kratos asks for a username the next
+time they change their profile.
+
 ## Account deletion (GDPR right to erasure)
 `DELETE /v1/account` on aret-identity (aret-backend#13), with a **30-day grace period** (ADR-0020); the test
 console has a **Delete my account** button.

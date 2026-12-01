@@ -137,6 +137,7 @@ async function refreshSession() {
   const identity = result.data.identity;
   const address = identity.verifiable_addresses?.[0];
   $("#session-email").textContent = identity.traits?.email ?? "—";
+  $("#session-username").textContent = identity.traits?.username ?? "— (none yet)";
   $("#session-verified").textContent = address?.verified ? "yes ✓" : "not yet";
   $("#session-id").textContent = identity.id;
   $("#session-expires").textContent = new Date(result.data.expires_at).toLocaleString();
@@ -156,6 +157,11 @@ for (const tab of document.querySelectorAll(".tab")) {
   });
 }
 
+// Usernames are lowercase: fold as the person types, so the field's own check passes
+$("#register-form").username.addEventListener("input", (event) => {
+  event.currentTarget.value = event.currentTarget.value.toLowerCase();
+});
+
 $("#register-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -167,7 +173,8 @@ $("#register-form").addEventListener("submit", (event) => {
     const result = await call("POST", `${KRATOS}/self-service/registration?flow=${start.data.id}`, {
       method: "password",
       csrf_token: csrfToken(start.data),
-      traits: { email: fields.get("email") },
+      // Usernames are lowercase (ADR-0021): fold what was typed rather than refuse it
+      traits: { email: fields.get("email"), username: String(fields.get("username")).trim().toLowerCase() },
       password: fields.get("password"),
     });
     if (!result.ok) return showMessage(kratosMessages(result.data), "bad");
@@ -193,7 +200,7 @@ $("#login-form").addEventListener("submit", (event) => {
     const result = await call("POST", `${KRATOS}/self-service/login?flow=${start.data.id}`, {
       method: "password",
       csrf_token: csrfToken(start.data),
-      identifier: fields.get("identifier"),
+      identifier: String(fields.get("identifier")).trim().toLowerCase(), // email or username
       password: fields.get("password"),
     });
     if (!result.ok) return showMessage(kratosMessages(result.data), "bad");
