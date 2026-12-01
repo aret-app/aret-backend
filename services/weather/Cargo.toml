@@ -1,0 +1,30 @@
+[package]
+name = "aret-weather"
+description = "weather-svc: rain radar and rain forecast along a route, cached for the region (ADR-0018)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aret-common.workspace = true
+axum.workspace = true
+geo.workspace = true
+# HTTPS: radar tiles from the Protezione Civile, forecasts from Open-Meteo
+reqwest = { workspace = true, features = ["rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+# files in WEATHER_DATA_DIR
+tokio = { workspace = true, features = ["fs"] }
+tracing.workspace = true
+utoipa.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+
+[lints]
+workspace = true

@@ -602,3 +602,48 @@ export async function showTrack(points) {
     { padding: 60, maxZoom: 15, duration: 800 },
   );
 }
+
+// ---------------------------------------------------------------- rain radar (weather-svc)
+
+// One raster source per frame, all loaded at once; the animation only changes which one is
+// visible, so it never waits for tiles. Under the routes and labels, over the relief.
+let radarLayers = [];
+
+/**
+ * Loads the radar frames from `GET /api/weather/v1/radar` (`answer`), tile URLs relative to
+ * `apiRoot`, and shows the newest. Passing null removes them.
+ */
+export async function setRadarFrames(answer, apiRoot) {
+  await mapReady;
+  for (const id of radarLayers) {
+    map.removeLayer(id);
+    map.removeSource(id);
+  }
+  radarLayers = [];
+  if (!answer) return;
+  const below = map.getLayer("routes") ? "routes" : undefined;
+  const credit = `Radar <a href="${answer.data.url}" target="_blank">${answer.data.attribution}</a> (${answer.data.license})`;
+  answer.frames.forEach((frame, index) => {
+    const id = `radar-${index}`;
+    map.addSource(id, {
+      type: "raster",
+      tiles: [`${apiRoot}/${frame.tiles}`],
+      tileSize: 256,
+      minzoom: answer.min_zoom,
+      maxzoom: answer.max_zoom,
+      bounds: answer.bounds,
+      attribution: index === 0 ? credit : undefined,
+    });
+    map.addLayer(
+      { id, type: "raster", source: id, paint: { "raster-opacity": 0, "raster-fade-duration": 0 } },
+      below,
+    );
+    radarLayers.push(id);
+  });
+  showRadarFrame(answer.frames.length - 1);
+}
+
+/** Shows radar frame `index` (oldest first) and hides the others. */
+export function showRadarFrame(index) {
+  radarLayers.forEach((id, i) => map.setPaintProperty(id, "raster-opacity", i === index ? 0.75 : 0));
+}

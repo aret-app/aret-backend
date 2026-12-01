@@ -964,10 +964,254 @@
           }
         ]
       }
+    },
+    "/api/weather/v1/forecast": {
+      "get": {
+        "tags": [
+          "weather"
+        ],
+        "summary": "`GET /v1/forecast?lat=&lon=`: hourly rain at the grid point nearest to a place.",
+        "description": "Hourly rain for the next 48 hours at the forecast grid point (0.1°) nearest to the place. Values cover the hour before each time.",
+        "operationId": "forecast",
+        "parameters": [
+          {
+            "name": "lat",
+            "in": "query",
+            "description": "Latitude.",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "description": "Longitude.",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The forecast",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForecastAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Outside the covered region",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No forecast fetched yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/weather/v1/radar": {
+      "get": {
+        "tags": [
+          "weather"
+        ],
+        "summary": "`GET /v1/radar`: the radar frames of the last two hours, with their tile URLs.",
+        "description": "Rain radar frames of the last two hours (one every 5 minutes), oldest first, as map tiles over the region. Show the credit with the overlay and the frame's time.",
+        "operationId": "radar",
+        "responses": {
+          "200": {
+            "description": "Frames, possibly none yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RadarAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/weather/v1/radar/{frame}/{z}/{x}/{y}": {
+      "get": {
+        "tags": [
+          "weather"
+        ],
+        "summary": "`GET /v1/radar/{frame}/{z}/{x}/{y}`: one PNG tile of one frame.",
+        "operationId": "radar_tile",
+        "parameters": [
+          {
+            "name": "frame",
+            "in": "path",
+            "description": "Frame id from the frame list (YYYYMMDDhhmm, UTC)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "z",
+            "in": "path",
+            "description": "Zoom",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "x",
+            "in": "path",
+            "description": "Column",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "y",
+            "in": "path",
+            "description": "Row (from the north)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "256-pixel PNG; never changes, cached for 2 hours",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No tile there: outside the region or the zooms"
+          },
+          "404": {
+            "description": "No such frame (older than 2 hours)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/weather/v1/route": {
+      "post": {
+        "tags": [
+          "weather"
+        ],
+        "summary": "`POST /v1/route`: when the hiker reaches each point of a route, and the forecast there then.",
+        "description": "Arrival times every 500 m along the route (DIN 33466 times scaled by the hiker's pace) with the forecast for each hour of arrival. Absence of rain in the answer never means it will stay dry.",
+        "operationId": "route_rain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteRainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Samples along the route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteRainAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad points, pace, walking time or length",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No forecast fetched yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Credit": {
+        "type": "object",
+        "description": "Credit and licence of a data source; shown wherever its data appears.",
+        "required": [
+          "attribution",
+          "license",
+          "url"
+        ],
+        "properties": {
+          "attribution": {
+            "type": "string",
+            "description": "Credit to show."
+          },
+          "license": {
+            "type": "string",
+            "description": "Licence of the data."
+          },
+          "url": {
+            "type": "string",
+            "description": "Link to show with the credit."
+          }
+        }
+      },
       "DataInfo": {
         "type": "object",
         "description": "Credit, licence and dates of the data; every answer has it.",
@@ -1018,6 +1262,85 @@
             ],
             "format": "date-time",
             "description": "When the account and all its data will be erased (RFC 3339); `null` if that already\nhappened. Until then the account is disabled and support can restore it."
+          }
+        }
+      },
+      "ForecastAnswer": {
+        "type": "object",
+        "description": "`GET /v1/forecast`.",
+        "required": [
+          "lon",
+          "lat",
+          "hours",
+          "fetched_at",
+          "stale",
+          "data"
+        ],
+        "properties": {
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "description": "Longitude of the forecast grid point used (0.1° grid)."
+          },
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "description": "Latitude of the forecast grid point used."
+          },
+          "hours": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ForecastHour"
+            },
+            "description": "From the current hour on."
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When weather-svc fetched the forecast (RFC 3339)."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "True when the forecast is older than two refresh intervals (6 hours by default)."
+          },
+          "data": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Source credit."
+          }
+        }
+      },
+      "ForecastHour": {
+        "type": "object",
+        "description": "Rain expected in one hour at one place.",
+        "required": [
+          "time",
+          "storm"
+        ],
+        "properties": {
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "End of the hour (RFC 3339): the values cover the hour before it."
+          },
+          "precipitation_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Expected rain in that hour, mm."
+          },
+          "probability_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Chance of more than 0.1 mm in that hour, percent."
+          },
+          "storm": {
+            "type": "boolean",
+            "description": "A thunderstorm is forecast (WMO weather codes 95–99)."
           }
         }
       },
@@ -1580,6 +1903,80 @@
           }
         }
       },
+      "RadarAnswer": {
+        "type": "object",
+        "description": "`GET /v1/radar`: the frames of the last two hours.",
+        "required": [
+          "frames",
+          "product",
+          "min_zoom",
+          "max_zoom",
+          "bounds",
+          "stale",
+          "data"
+        ],
+        "properties": {
+          "frames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RadarFrame"
+            },
+            "description": "Oldest first; empty until the first fetch."
+          },
+          "product": {
+            "type": "string",
+            "description": "What the pictures show.",
+            "example": "SRI: surface rainfall intensity, from radar and rain gauges"
+          },
+          "min_zoom": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Lowest zoom with tiles.",
+            "minimum": 0
+          },
+          "max_zoom": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Highest zoom with tiles; the map scales them up beyond it (the radar sees about 1 km).",
+            "minimum": 0
+          },
+          "bounds": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Area with tiles, `[west, south, east, north]`."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "True when the newest frame is more than 15 minutes old: show it as outdated."
+          },
+          "data": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Source credit."
+          }
+        }
+      },
+      "RadarFrame": {
+        "type": "object",
+        "description": "One radar picture.",
+        "required": [
+          "time",
+          "tiles"
+        ],
+        "properties": {
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When weather-svc fetched it (RFC 3339, on a 5-minute step). The radar itself runs a few\nminutes behind."
+          },
+          "tiles": {
+            "type": "string",
+            "description": "Tile URL template relative to the API root, with `{z}`, `{x}` and `{y}`: 256-pixel PNG tiles."
+          }
+        }
+      },
       "Relation": {
         "type": "string",
         "description": "Whether a route reaches the place or only passes nearby.",
@@ -1714,6 +2111,184 @@
           "data": {
             "$ref": "#/components/schemas/DataInfo",
             "description": "Credits."
+          }
+        }
+      },
+      "RouteMoment": {
+        "type": "object",
+        "description": "Where and when on the route.",
+        "required": [
+          "distance_m",
+          "arrival"
+        ],
+        "properties": {
+          "distance_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Distance from the start, metres."
+          },
+          "arrival": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Expected arrival there (RFC 3339)."
+          }
+        }
+      },
+      "RouteRainAnswer": {
+        "type": "object",
+        "description": "`POST /v1/route`.",
+        "required": [
+          "samples",
+          "duration_min",
+          "beyond_forecast",
+          "fetched_at",
+          "stale",
+          "data"
+        ],
+        "properties": {
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteSample"
+            },
+            "description": "Every 500 m, plus the end."
+          },
+          "duration_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Walking time at the given pace, minutes.",
+            "minimum": 0
+          },
+          "rain_likely_from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteMoment",
+                "description": "First point where rain is likely (a chance of 50 % or more), if any. Absent does **not**\nmean dry: summer storms form within minutes."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "storm_risk_from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteMoment",
+                "description": "First point where a thunderstorm is forecast, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "beyond_forecast": {
+            "type": "boolean",
+            "description": "Arrivals past the end of the forecast have no values."
+          },
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When weather-svc fetched the forecast (RFC 3339)."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "True when the forecast is older than two refresh intervals (6 hours by default)."
+          },
+          "data": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Source credit."
+          }
+        }
+      },
+      "RouteRainRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/route`.",
+        "required": [
+          "points",
+          "start"
+        ],
+        "properties": {
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "The route as `[lon, lat]` or `[lon, lat, ele]` points in walking order (e.g. a tour's\nprofile samples). With elevations, walking times follow DIN 33466; without, 4 km/h."
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the hiker sets off (RFC 3339)."
+          },
+          "pace": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The hiker's pace against the DIN 33466 times: 1.2 means 20 % slower. Computed on the phone\nfrom the hiker's own tracks; 1 by default, from 0.5 to 3."
+          },
+          "walking_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The route's DIN 33466 walking time in minutes, e.g. its card's `duration_min`: arrivals are\nscaled to it (then to the pace), so they agree with the card. Without it, computed from the\npoints.",
+            "minimum": 0
+          },
+          "length_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The route's length in metres, e.g. its card's `length_m`: distances are scaled to it, as\nstraight lines between sampled points cut the corners of switchbacks."
+          }
+        }
+      },
+      "RouteSample": {
+        "type": "object",
+        "description": "The forecast at one point of the route, at the time the hiker gets there.",
+        "required": [
+          "distance_m",
+          "arrival",
+          "storm"
+        ],
+        "properties": {
+          "distance_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Distance from the start, metres."
+          },
+          "arrival": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Expected arrival (RFC 3339)."
+          },
+          "precipitation_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Expected rain in the hour of arrival, mm; absent outside the region or the forecast's range."
+          },
+          "probability_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Chance of more than 0.1 mm in that hour, percent."
+          },
+          "storm": {
+            "type": "boolean",
+            "description": "A thunderstorm is forecast for that hour."
           }
         }
       },

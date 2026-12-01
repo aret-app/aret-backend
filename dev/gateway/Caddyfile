@@ -7,6 +7,7 @@
 #   /api/identity/*  → aret-identity
 #   /api/tracks/*    → aret-tracks
 #   /api/places/*    → aret-places
+#   /api/weather/*   → aret-weather
 #
 # Rate limits: one address sending too many requests gets 429 Too Many Requests with Retry-After
 # (sliding window, per client IP). Behind Cloudflare in production, Caddy must trust Cloudflare's
@@ -40,10 +41,21 @@
 			events 60
 			window 1m
 		}
+		# Radar tiles: an animation loads 24 frames × a few tiles at once; cheap (from memory) and
+		# cached by the browser and, in production, the CDN
+		zone radar_tiles {
+			match {
+				path /api/weather/v1/radar/*
+			}
+			key {client_ip}
+			events 1200
+			window 1m
+		}
 		# Everything else of the APIs (the test page's own files are not limited)
 		zone api {
 			match {
 				path /api/* /kratos/*
+				not path /api/weather/v1/radar/*
 			}
 			key {client_ip}
 			events 300
@@ -94,6 +106,9 @@
 	}
 	handle_path /api/places/* {
 		reverse_proxy places:8080
+	}
+	handle_path /api/weather/* {
+		reverse_proxy weather:8080
 	}
 	handle {
 		header Cache-Control "no-store"   # always load the latest version while developing

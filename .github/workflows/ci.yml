@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [aret-identity, aret-tracks, aret-places]
+        service: [aret-identity, aret-tracks, aret-places, aret-weather]
     uses: aret-app/aret-infra/.github/workflows/container-image.yml@main
     with:
       image: ${{ matrix.service }}
