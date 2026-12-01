@@ -15,6 +15,7 @@ pub mod account;
 pub mod admin;
 pub mod db;
 pub mod kratos;
+pub mod usernames;
 pub mod users;
 pub mod webhook;
 
@@ -83,6 +84,14 @@ pub struct ApiDoc;
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/internal/kratos/registration", post(webhook::registration))
+        .route(
+            "/internal/kratos/username/check",
+            post(webhook::username_check),
+        )
+        .route(
+            "/internal/kratos/username/changed",
+            post(webhook::username_changed),
+        )
         .route("/v1/account", delete(account::delete_account))
         .with_state(state)
 }

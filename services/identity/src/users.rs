@@ -152,6 +152,8 @@ pub async fn mark_deleted(pool: &PgPool, user_id: Uuid) -> Result<bool, sqlx::Er
             &Envelope::new(Event::UserDeleted { user_id }),
         )
         .await?;
+        // The username becomes free in Kratos with the identity; keep it reserved meanwhile
+        crate::usernames::release_current(&mut transaction, user_id).await?;
     }
     transaction.commit().await?;
     Ok(marked.is_some())

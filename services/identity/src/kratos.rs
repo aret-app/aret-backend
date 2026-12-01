@@ -75,11 +75,23 @@ pub struct KratosAdmin {
     base_url: String,
 }
 
-/// The only identity field identity-svc reads; traits (personal data) are skipped.
+/// The identity fields identity-svc reads: the id and the public username. Other traits (the email
+/// address) are skipped.
 #[derive(Debug, Deserialize)]
 struct IdentityId {
     id: Uuid,
+    #[serde(default)]
+    traits: Option<PublicTraits>,
 }
+
+#[derive(Debug, Deserialize)]
+struct PublicTraits {
+    #[serde(default)]
+    username: Option<String>,
+}
+
+/// An identity as listed: its id and username, if it has one.
+type Listed = (Uuid, Option<String>);
 
 impl KratosAdmin {
     /// Client for the admin API at `base_url`, e.g. `http://kratos:4434`.
@@ -162,7 +174,7 @@ impl KratosAdmin {
     async fn identity_page(
         &self,
         page_token: Option<&str>,
-    ) -> Result<(Vec<Uuid>, Option<String>), KratosError> {
+    ) -> Result<(Vec<Listed>, Option<String>), KratosError> {
         let mut url = format!("{}/admin/identities?page_size={PAGE_SIZE}", self.base_url);
         if let Some(token) = page_token {
             // Copied as-is from Kratos's own Link header, so already URL-encoded
@@ -177,7 +189,10 @@ impl KratosAdmin {
             .and_then(next_page_token);
         let identities: Vec<IdentityId> = response.json().await?;
         Ok((
-            identities.into_iter().map(|identity| identity.id).collect(),
+            identities
+                .into_iter()
+                .map(|identity| (identity.id, identity.traits.and_then(|t| t.username)))
+                .collect(),
             next_token,
         ))
     }
@@ -210,13 +225,20 @@ fn next_page_token(link_header: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Lists every Kratos identity and records the ones not seen before. Returns the new ids.
+/// Lists every Kratos identity, records the ones not seen before and their current usernames (a
+/// lost web hook call is caught here). Returns the new ids.
 pub async fn catch_up_once(pool: &PgPool, kratos: &KratosAdmin) -> Result<Vec<Uuid>, CatchUpError> {
     let mut new_ids = Vec::new();
     let mut page_token: Option<String> = None;
     loop {
-        let (ids, next) = kratos.identity_page(page_token.as_deref()).await?;
+        let (listed, next) = kratos.identity_page(page_token.as_deref()).await?;
+        let ids: Vec<Uuid> = listed.iter().map(|&(id, _)| id).collect();
         new_ids.extend(users::record(pool, &ids).await?);
+        for (id, username) in &listed {
+            if let Some(name) = username {
+                crate::usernames::record(pool, *id, name).await?;
+            }
+        }
         match next {
             // Stop on an empty page too, in case a server keeps returning a next link
             Some(token) if !ids.is_empty() => page_token = Some(token),

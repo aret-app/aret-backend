@@ -39,6 +39,40 @@ selfservice:
       # Changing the password needs a recent login (e.g. the one recovery just created)
       privileged_session_max_age: 15m
       after:
+        profile:
+          hooks:
+            # A changed username: identity-svc checks the 30-day rules before Kratos saves it, and
+            # can refuse with a message next to the field (ADR-0021)
+            - hook: web_hook
+              config:
+                url: http://identity:8080/internal/kratos/username/check
+                method: POST
+                body: file:///etc/config/kratos/webhook-registration.jsonnet
+                can_interrupt: true
+                response:
+                  parse: true
+                auth:
+                  type: api_key
+                  config:
+                    name: X-Aret-Webhook-Secret
+                    in: header
+                    # Real value from .env, set by compose.yaml: SELFSERVICE_FLOWS_SETTINGS_AFTER_PROFILE_HOOKS_0_CONFIG_AUTH_CONFIG_VALUE
+                    value: set-by-environment
+            # ...and records it once saved
+            - hook: web_hook
+              config:
+                url: http://identity:8080/internal/kratos/username/changed
+                method: POST
+                body: file:///etc/config/kratos/webhook-registration.jsonnet
+                response:
+                  ignore: true
+                auth:
+                  type: api_key
+                  config:
+                    name: X-Aret-Webhook-Secret
+                    in: header
+                    # Real value from .env, set by compose.yaml: SELFSERVICE_FLOWS_SETTINGS_AFTER_PROFILE_HOOKS_1_CONFIG_AUTH_CONFIG_VALUE
+                    value: set-by-environment
         password:
           hooks:
             # A new password signs out every other device: someone who knew the old
@@ -51,6 +85,23 @@ selfservice:
       after:
         password:
           hooks:
+            # The username's 30-day rules, checked before the account is saved (ADR-0021): a name
+            # released by another account less than 30 days ago is refused with a message
+            - hook: web_hook
+              config:
+                url: http://identity:8080/internal/kratos/username/check
+                method: POST
+                body: file:///etc/config/kratos/webhook-registration.jsonnet
+                can_interrupt: true
+                response:
+                  parse: true
+                auth:
+                  type: api_key
+                  config:
+                    name: X-Aret-Webhook-Secret
+                    in: header
+                    # Real value from .env, set by compose.yaml: SELFSERVICE_FLOWS_REGISTRATION_AFTER_PASSWORD_HOOKS_0_CONFIG_AUTH_CONFIG_VALUE
+                    value: set-by-environment
             # Tell identity-svc about the new account (user.created, aret-backend#12). Fire-and-forget,
             # so sign-ups never wait for or fail on identity-svc; its catch-up loop finds lost calls.
             # Must stay first: hooks after `session` don't run for API flows.
@@ -67,7 +118,7 @@ selfservice:
                     name: X-Aret-Webhook-Secret
                     in: header
                     # Real value from .env, set by compose.yaml:
-                    # SELFSERVICE_FLOWS_REGISTRATION_AFTER_PASSWORD_HOOKS_0_CONFIG_AUTH_CONFIG_VALUE
+                    # SELFSERVICE_FLOWS_REGISTRATION_AFTER_PASSWORD_HOOKS_1_CONFIG_AUTH_CONFIG_VALUE
                     value: set-by-environment
             - hook: session               # sign the user in right after registering
             - hook: show_verification_ui  # tell the client which verification flow got the code
