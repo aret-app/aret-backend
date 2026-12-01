@@ -6,13 +6,56 @@
 #   /kratos/*        → Ory Kratos public API
 #   /api/identity/*  → aret-identity
 #   /api/tracks/*    → aret-tracks
+#   /api/places/*    → aret-places
+#
+# Rate limits: one address sending too many requests gets 429 Too Many Requests with Retry-After
+# (sliding window, per client IP). Behind Cloudflare in production, Caddy must trust Cloudflare's
+# addresses (trusted_proxies) so {client_ip} is the hiker's address, not Cloudflare's.
 {
 	admin off
 	auto_https off
+	order rate_limit before basic_auth
 }
 
 :8080 {
 	encode zstd gzip
+
+	rate_limit {
+		# Password guessing and account spam: login, registration, recovery, verification, settings
+		zone accounts {
+			match {
+				method POST
+				path /kratos/self-service/*
+			}
+			key {client_ip}
+			events 10
+			window 1m
+		}
+		# Route planning is the most expensive call (routing engine + elevation)
+		zone planning {
+			match {
+				path /api/places/v1/plan*
+			}
+			key {client_ip}
+			events 60
+			window 1m
+		}
+		# Everything else of the APIs (the test page's own files are not limited)
+		zone api {
+			match {
+				path /api/* /kratos/*
+			}
+			key {client_ip}
+			events 300
+			window 1m
+		}
+	}
+
+	# Errors as JSON (RFC 9457), like the services' own; Retry-After is set by rate_limit
+	handle_errors 429 {
+		header Content-Type application/problem+json
+		respond `{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"too many requests from this address; wait and try again"}` 429
+	}
 
 	# Also allow the console to run from VS Code Live Server ("Go Live", http://127.0.0.1:5500),
 	# with cookies. Only that exact origin; use 127.0.0.1, not localhost, or the login cookies

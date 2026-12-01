@@ -253,7 +253,10 @@ services:
 
   # ---------------------------------------------------------------- test web app
   gateway:   # http://127.0.0.1:8080 — test web app + /kratos, /api/identity, /api/tracks, /api/places
-    image: caddy:2.11-alpine
+    build:
+      context: dev/gateway   # Caddy + the rate-limit module (dev/gateway/Dockerfile)
+    image: aret-gateway:dev
+    pull_policy: build
     volumes:
       - ./dev/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./dev/webapp:/srv/webapp:ro
