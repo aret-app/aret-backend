@@ -1,5 +1,7 @@
-//! `DELETE /v1/account` (aret-backend#13) against a real PostgreSQL and a fake Kratos admin API.
+//! Account deletion (aret-backend#13) with its 30-day grace period (ADR-0020), against a real
+//! PostgreSQL and a fake Kratos admin API.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use aret_auth::testing::{TestKeys, kratos_claims};
@@ -11,7 +13,7 @@ use aret_identity::webhook::WebhookSecret;
 use aret_testing::TestDb;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
@@ -23,20 +25,45 @@ use uuid::Uuid;
 #[derive(Default)]
 struct FakeKratosState {
     identities: Mutex<Vec<Uuid>>,
+    emails: Mutex<HashMap<String, Uuid>>,
+    states: Mutex<HashMap<Uuid, String>>,
+    sessions_revoked: Mutex<Vec<Uuid>>,
     deleted: Mutex<Vec<Uuid>>,
     broken: Mutex<bool>,
 }
 
-/// A fake Kratos admin API: lists `identities`, deletes on `DELETE /admin/identities/{id}`.
+impl FakeKratosState {
+    fn state_of(&self, id: Uuid) -> Option<String> {
+        self.states.lock().expect("not poisoned").get(&id).cloned()
+    }
+    fn is_broken(&self) -> bool {
+        *self.broken.lock().expect("not poisoned")
+    }
+}
+
+/// A fake Kratos admin API: list (optionally by email), delete, patch the state, revoke sessions.
 async fn fake_kratos(state: Arc<FakeKratosState>) -> String {
     use axum::routing::{delete, get};
 
-    async fn list(State(state): State<Arc<FakeKratosState>>) -> axum::Json<Vec<Value>> {
-        let ids = state.identities.lock().expect("not poisoned").clone();
+    async fn list(
+        State(state): State<Arc<FakeKratosState>>,
+        Query(query): Query<HashMap<String, String>>,
+    ) -> axum::Json<Vec<Value>> {
+        let ids: Vec<Uuid> = match query.get("credentials_identifier") {
+            Some(email) => state
+                .emails
+                .lock()
+                .expect("not poisoned")
+                .get(email)
+                .copied()
+                .into_iter()
+                .collect(),
+            None => state.identities.lock().expect("not poisoned").clone(),
+        };
         axum::Json(ids.iter().map(|id| json!({ "id": id })).collect())
     }
     async fn remove(State(state): State<Arc<FakeKratosState>>, Path(id): Path<Uuid>) -> StatusCode {
-        if *state.broken.lock().expect("not poisoned") {
+        if state.is_broken() {
             return StatusCode::INTERNAL_SERVER_ERROR;
         }
         state
@@ -47,10 +74,36 @@ async fn fake_kratos(state: Arc<FakeKratosState>) -> String {
         state.deleted.lock().expect("not poisoned").push(id);
         StatusCode::NO_CONTENT
     }
+    async fn patch(
+        State(state): State<Arc<FakeKratosState>>,
+        Path(id): Path<Uuid>,
+        axum::Json(patch): axum::Json<Value>,
+    ) -> StatusCode {
+        if state.is_broken() {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        assert_eq!(patch[0]["op"], "replace");
+        assert_eq!(patch[0]["path"], "/state");
+        let value = patch[0]["value"].as_str().expect("a state").to_owned();
+        state.states.lock().expect("not poisoned").insert(id, value);
+        StatusCode::OK
+    }
+    async fn revoke(State(state): State<Arc<FakeKratosState>>, Path(id): Path<Uuid>) -> StatusCode {
+        if state.is_broken() {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        state
+            .sessions_revoked
+            .lock()
+            .expect("not poisoned")
+            .push(id);
+        StatusCode::NO_CONTENT
+    }
 
     let router = Router::new()
         .route("/admin/identities", get(list))
-        .route("/admin/identities/{id}", delete(remove))
+        .route("/admin/identities/{id}", delete(remove).patch(patch))
+        .route("/admin/identities/{id}/sessions", delete(revoke))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -89,30 +142,56 @@ impl TestApi {
     }
 
     /// `DELETE /v1/account` with `claims` signed as a Kratos session JWT (or no token).
-    async fn delete_account(&self, claims: Option<Value>) -> StatusCode {
+    async fn delete_account(&self, claims: Option<Value>) -> (StatusCode, Value) {
         let mut request = Request::delete("/v1/account");
         if let Some(claims) = claims {
             request = request.header(AUTHORIZATION, format!("Bearer {}", self.keys.sign(&claims)));
         }
         let request = request.body(Body::empty()).expect("valid request");
-        self.router
+        let response = self
+            .router
             .clone()
             .oneshot(request)
             .await
-            .expect("router never fails")
-            .status()
+            .expect("router never fails");
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("readable body");
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// Runs an admin command.
+    async fn admin(&self, pool: &PgPool, command: &str, account: &str) -> Result<String, String> {
+        aret_identity::admin::run(
+            pool,
+            &self.kratos_admin,
+            &[command.to_owned(), account.to_owned()],
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 
-/// (deleted_at set, kratos_deleted_at set) for `user`, or `None` without a row.
-async fn deletion_state(pool: &PgPool, user: Uuid) -> Option<(bool, bool)> {
+/// (deletion requested, erased, removed from Kratos) for `user`, or `None` without a row.
+async fn deletion_state(pool: &PgPool, user: Uuid) -> Option<(bool, bool, bool)> {
     sqlx::query_as(
-        "SELECT deleted_at IS NOT NULL, kratos_deleted_at IS NOT NULL FROM users WHERE id = $1",
+        "SELECT erase_after IS NOT NULL, deleted_at IS NOT NULL, kratos_deleted_at IS NOT NULL \
+         FROM users WHERE id = $1",
     )
     .bind(user)
     .fetch_optional(pool)
     .await
     .expect("read users")
+}
+
+/// Ends `user`'s grace period now, as if 30 days had passed.
+async fn end_grace_period(pool: &PgPool, user: Uuid) {
+    sqlx::query("UPDATE users SET erase_after = now() - interval '1 second' WHERE id = $1")
+        .bind(user)
+        .execute(pool)
+        .await
+        .expect("move the date");
 }
 
 /// Events in the outbox on `subject`.
@@ -125,7 +204,7 @@ async fn events(pool: &PgPool, subject: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn deletes_the_account_after_a_fresh_login() {
+async fn disables_at_once_and_erases_after_the_grace_period() {
     let Some(db) = TestDb::try_create(&aret_identity::db::MIGRATOR).await else {
         return;
     };
@@ -133,13 +212,55 @@ async fn deletes_the_account_after_a_fresh_login() {
     let user = Uuid::new_v4();
     users::record(&db.pool, &[user]).await.expect("record user");
 
+    let (status, body) = api
+        .delete_account(Some(kratos_claims(&user.to_string())))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    // Erased about 30 days from now
+    let erase_after = time::OffsetDateTime::parse(
+        body["erase_after"].as_str().expect("a date"),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .expect("RFC 3339");
+    let days = (erase_after - time::OffsetDateTime::now_utc()).whole_hours() as f64 / 24.0;
+    assert!((29.9..=30.0).contains(&days), "{days} days");
+
+    // Disabled at once: no sign-in, sessions revoked; nothing erased or announced yet
+    assert_eq!(api.kratos.state_of(user).as_deref(), Some("inactive"));
     assert_eq!(
-        api.delete_account(Some(kratos_claims(&user.to_string())))
-            .await,
-        StatusCode::ACCEPTED
+        *api.kratos.sessions_revoked.lock().expect("not poisoned"),
+        vec![user]
+    );
+    assert_eq!(
+        deletion_state(&db.pool, user).await,
+        Some((true, false, false))
+    );
+    assert!(events(&db.pool, "aret.user.deleted").await.is_empty());
+    assert_eq!(
+        kratos::erase_due(&db.pool, &api.kratos_admin)
+            .await
+            .expect("pass"),
+        0
     );
 
-    assert_eq!(deletion_state(&db.pool, user).await, Some((true, true)));
+    // Asking again keeps the first date
+    let (_, again) = api
+        .delete_account(Some(kratos_claims(&user.to_string())))
+        .await;
+    assert_eq!(again["erase_after"], body["erase_after"]);
+
+    // 30 days later the catch-up loop erases it: user.deleted, Kratos identity removed
+    end_grace_period(&db.pool, user).await;
+    assert_eq!(
+        kratos::erase_due(&db.pool, &api.kratos_admin)
+            .await
+            .expect("pass"),
+        1
+    );
+    assert_eq!(
+        deletion_state(&db.pool, user).await,
+        Some((true, true, true))
+    );
     assert_eq!(
         *api.kratos.deleted.lock().expect("not poisoned"),
         vec![user]
@@ -149,12 +270,18 @@ async fn deletes_the_account_after_a_fresh_login() {
     assert_eq!(deleted[0]["type"], "user_deleted");
     assert_eq!(deleted[0]["user_id"], json!(user));
 
-    // Asking again (double tap, retry): accepted, but no second event
+    // Erased once only; a late request answers with no date
     assert_eq!(
-        api.delete_account(Some(kratos_claims(&user.to_string())))
-            .await,
-        StatusCode::ACCEPTED
+        kratos::erase_due(&db.pool, &api.kratos_admin)
+            .await
+            .expect("pass"),
+        0
     );
+    let (status, late) = api
+        .delete_account(Some(kratos_claims(&user.to_string())))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(late["erase_after"], Value::Null);
     assert_eq!(events(&db.pool, "aret.user.deleted").await.len(), 1);
     db.drop_database().await;
 }
@@ -168,12 +295,12 @@ async fn refuses_without_a_recent_login() {
     let user = Uuid::new_v4();
     users::record(&db.pool, &[user]).await.expect("record user");
 
-    assert_eq!(api.delete_account(None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(api.delete_account(None).await.0, StatusCode::UNAUTHORIZED);
 
     let mut old_login = kratos_claims(&user.to_string());
     old_login["authenticated_at"] = json!("2026-01-01T08:00:00Z");
     assert_eq!(
-        api.delete_account(Some(old_login)).await,
+        api.delete_account(Some(old_login)).await.0,
         StatusCode::FORBIDDEN
     );
 
@@ -183,12 +310,15 @@ async fn refuses_without_a_recent_login() {
         .expect("object")
         .remove("authenticated_at");
     assert_eq!(
-        api.delete_account(Some(no_login_time)).await,
+        api.delete_account(Some(no_login_time)).await.0,
         StatusCode::FORBIDDEN
     );
 
-    assert_eq!(deletion_state(&db.pool, user).await, Some((false, false)));
-    assert!(api.kratos.deleted.lock().expect("not poisoned").is_empty());
+    assert_eq!(
+        deletion_state(&db.pool, user).await,
+        Some((false, false, false))
+    );
+    assert_eq!(api.kratos.state_of(user), None);
     assert!(events(&db.pool, "aret.user.deleted").await.is_empty());
     db.drop_database().await;
 }
@@ -207,14 +337,41 @@ async fn retries_kratos_and_never_announces_the_account_again() {
         .push(user);
     users::record(&db.pool, &[user]).await.expect("record user");
 
-    // Kratos is down: the deletion is accepted and recorded, the Kratos part is pending
+    // Kratos is down: the request is accepted and recorded, disabling is retried later
+    *api.kratos.broken.lock().expect("not poisoned") = true;
+    let (status, _) = api
+        .delete_account(Some(kratos_claims(&user.to_string())))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(api.kratos.state_of(user), None);
+    *api.kratos.broken.lock().expect("not poisoned") = false;
+    assert_eq!(
+        kratos::finish_disables(&db.pool, &api.kratos_admin)
+            .await
+            .expect("retry"),
+        1
+    );
+    assert_eq!(api.kratos.state_of(user).as_deref(), Some("inactive"));
+    assert_eq!(
+        kratos::finish_disables(&db.pool, &api.kratos_admin)
+            .await
+            .expect("retry"),
+        0
+    );
+
+    // Kratos is down when the grace period ends: erased and announced, removal retried
+    end_grace_period(&db.pool, user).await;
     *api.kratos.broken.lock().expect("not poisoned") = true;
     assert_eq!(
-        api.delete_account(Some(kratos_claims(&user.to_string())))
-            .await,
-        StatusCode::ACCEPTED
+        kratos::erase_due(&db.pool, &api.kratos_admin)
+            .await
+            .expect("pass"),
+        1
     );
-    assert_eq!(deletion_state(&db.pool, user).await, Some((true, false)));
+    assert_eq!(
+        deletion_state(&db.pool, user).await,
+        Some((true, true, false))
+    );
     assert_eq!(events(&db.pool, "aret.user.deleted").await.len(), 1);
 
     // The catch-up loop still sees the identity in Kratos, but must not announce it as new
@@ -226,7 +383,7 @@ async fn retries_kratos_and_never_announces_the_account_again() {
     );
     assert_eq!(events(&db.pool, "aret.user.created").await.len(), 1);
 
-    // Kratos is back: the catch-up loop finishes the deletion
+    // Kratos is back: the catch-up loop finishes the removal
     *api.kratos.broken.lock().expect("not poisoned") = false;
     assert_eq!(
         kratos::finish_deletions(&db.pool, &api.kratos_admin)
@@ -234,10 +391,9 @@ async fn retries_kratos_and_never_announces_the_account_again() {
             .expect("retry"),
         1
     );
-    assert_eq!(deletion_state(&db.pool, user).await, Some((true, true)));
     assert_eq!(
-        *api.kratos.deleted.lock().expect("not poisoned"),
-        vec![user]
+        deletion_state(&db.pool, user).await,
+        Some((true, true, true))
     );
     assert_eq!(
         kratos::finish_deletions(&db.pool, &api.kratos_admin)
@@ -245,6 +401,81 @@ async fn retries_kratos_and_never_announces_the_account_again() {
             .expect("retry"),
         0
     );
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn support_restores_or_erases_at_once() {
+    let Some(db) = TestDb::try_create(&aret_identity::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db.pool).await;
+    let user = Uuid::new_v4();
+    api.kratos
+        .emails
+        .lock()
+        .expect("not poisoned")
+        .insert("mario+aret@example.it".to_owned(), user);
+    users::record(&db.pool, &[user]).await.expect("record user");
+
+    // Nothing to restore before a request
+    assert!(
+        api.admin(&db.pool, "restore", &user.to_string())
+            .await
+            .is_err()
+    );
+
+    // Deleted in the app, then restored by support within the 30 days
+    api.delete_account(Some(kratos_claims(&user.to_string())))
+        .await;
+    let restored = api
+        .admin(&db.pool, "restore", "mario+aret@example.it")
+        .await
+        .expect("restore");
+    assert!(restored.contains("restored"), "{restored}");
+    assert_eq!(api.kratos.state_of(user).as_deref(), Some("active"));
+    assert_eq!(
+        deletion_state(&db.pool, user).await,
+        Some((false, false, false))
+    );
+    // Restored: nothing is scheduled any more
+    assert_eq!(
+        kratos::erase_due(&db.pool, &api.kratos_admin)
+            .await
+            .expect("pass"),
+        0
+    );
+
+    // A verified request by email: erased at once, no grace period
+    let status = api
+        .admin(&db.pool, "status", &user.to_string())
+        .await
+        .expect("status");
+    assert!(status.contains("active"), "{status}");
+    api.admin(&db.pool, "erase-now", "mario+aret@example.it")
+        .await
+        .expect("erase");
+    assert_eq!(
+        deletion_state(&db.pool, user).await.map(|s| s.1),
+        Some(true)
+    );
+    assert_eq!(events(&db.pool, "aret.user.deleted").await.len(), 1);
+    assert_eq!(
+        *api.kratos.deleted.lock().expect("not poisoned"),
+        vec![user]
+    );
+
+    // Erased accounts can't be restored; unknown emails are refused
+    let refused = api
+        .admin(&db.pool, "restore", &user.to_string())
+        .await
+        .expect_err("refused");
+    assert!(refused.contains("already erased"), "{refused}");
+    let unknown = api
+        .admin(&db.pool, "erase-now", "nobody@example.it")
+        .await
+        .expect_err("unknown");
+    assert!(unknown.contains("no account"), "{unknown}");
     db.drop_database().await;
 }
 

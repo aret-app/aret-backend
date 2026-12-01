@@ -401,12 +401,21 @@ async function finishDeletion(deletion) {
   }
   verificationFlowId = null;
   setJwt(null);
-  showMessage("Account deleted. Your tracks are being removed from every service.", "ok");
+  // The account is disabled now and erased with all its data after 30 days (ADR-0020)
+  const date = deletion.data?.erase_after ? new Date(deletion.data.erase_after).toLocaleDateString() : null;
+  showMessage(
+    date
+      ? `Account deleted: you're signed out and can't sign in any more. It will be erased with all your tracks on ${date}; until then, write to support to restore it.`
+      : "Account deleted: it has already been erased.",
+    "ok",
+  );
   await refreshSession();
 }
 
 $("#delete-account").addEventListener("click", async () => {
-  const sure = confirm("Delete your Aret account and all your tracks? This can't be undone.");
+  const sure = confirm(
+    "Delete your Aret account and all your tracks? You're signed out at once; everything is erased after 30 days, and only support can restore it before then.",
+  );
   if (!sure) return;
   await finishDeletion(await requestDeletion());
 });

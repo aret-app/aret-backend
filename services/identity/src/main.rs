@@ -11,7 +11,7 @@ use aret_events::jetstream::{self, JetStreamPublisher};
 use aret_events::{consumer, outbox};
 use aret_identity::kratos::{self, KratosAdmin};
 use aret_identity::webhook::WebhookSecret;
-use aret_identity::{AppState, db, users};
+use aret_identity::{AppState, admin, db, users};
 
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8081;
@@ -35,6 +35,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pool = db::connect(&database_url).await?;
     db::migrate(&pool).await?;
     tracing::info!("database migrations applied");
+
+    // Support commands (`aret-identity admin …`): run one and exit, no server
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("admin") {
+        return match admin::run(&pool, &kratos_admin, &args[1..]).await {
+            Ok(message) => {
+                println!("{message}");
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        };
+    }
+
     let publisher = JetStreamPublisher::try_connect(&nats_url).await?;
     tracing::info!("connected to NATS JetStream");
 
