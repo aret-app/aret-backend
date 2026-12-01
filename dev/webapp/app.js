@@ -729,7 +729,7 @@ async function selectTour(index) {
 
 // ---------------------------------------------------------------- tour detail card
 
-const WAYPOINT_ICONS = { peak: "▲", pass: "⩘", hut: "⌂", water: "💧", settlement: "●" };
+const WAYPOINT_ICONS = { peak: "▲", pass: "⩘", hut: "⌂", settlement: "●" };
 const km = (metres) => `${(metres / 1000).toFixed(1)} km`;
 
 function showTourDetail(tour) {

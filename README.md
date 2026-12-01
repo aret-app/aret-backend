@@ -192,13 +192,17 @@ login** (reference data, ODbL); every answer has `data.attribution`, `data.licen
 
 | Route | What it does |
 |---|---|
-| `GET /v1/places?q=pania dela croce&limit=` | Places by name: typo-, case- and accent-tolerant (`pg_trgm` + `unaccent`), exact and prefix matches first, peaks/passes/huts before villages and springs |
+| `GET /v1/places?q=pania dela croce&limit=` | Places by name: typo-, case- and accent-tolerant (`pg_trgm` + `unaccent`), exact and prefix matches first, peaks/passes/huts before villages. No springs or drinking water (below) |
 | `GET /v1/routes?near=node/3140315349` (or `?lat=&lon=`, `&radius_m=`) | Routes that **reach** the place (≤ 200 m) first, then routes **nearby** (default 3 km, at most 10 km); each with length, ascent, descent, highest point, walking time, difficulty, `complete`, start point |
 | `GET /v1/routes/{osm_id}` | One route: all fields, GeoJSON geometry, elevation profiles |
 | `GET /v1/routes/{osm_id}/gpx` | The route as GPX 1.1 (one segment per line; gaps stay gaps), with the OpenStreetMap credit |
 | `GET /v1/tours?to=<place id>&limit=` | **Ready-to-walk tours**: round trips from a car park or village to the place and back, quickest first (below) |
 | `GET /v1/tours/detail?to=<place id>&from=<start id>` | One tour's **detail card** (below) |
 | `GET /v1/tours/gpx?to=<place id>&from=<start id>` | The tour as GPX 1.1: one track with elevations, the places passed as waypoints, the credits |
+
+**No drinking water:** springs and drinking-water points in the catalogue are never loaded (migration
+`0002_no_water_points.sql` removed the ones already there). Aret can't vouch that a source exists, flows or is
+safe to drink, so it doesn't point hikers to one.
 
 **Data:** aret-maps publishes the catalogue weekly (`https://aret-tiles.pages.dev/catalogue/`: gzip
 GeoJSON + `version.json`). places-svc checks it at start and every 6 hours; a new build is downloaded,
@@ -229,7 +233,7 @@ What a hiker wants after searching "Monte Sagro": a few complete outings, not th
   stretch, `[{from_m, to_m, difficulty}]`, back to back over the whole tour, to colour the chart),
   `highest`/`lowest` (elevation, distance, position), `climbs` and
   `descents` of at least 100 m (from/to, change, average and steepest gradient over 100 m), `waypoints`
-  (peaks, passes, huts, villages and water within 75 m of the track, in order, with distance from the
+  (named peaks, passes, huts and villages within 75 m of the track, in order, with distance from the
   start) and the `gpx` path. No social data (photos, ratings, comments): there is none yet.
 
 The network (about 10,000 junctions for the pilot region) is built **in the background** within

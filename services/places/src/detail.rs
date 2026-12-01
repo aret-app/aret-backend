@@ -64,7 +64,7 @@ pub struct Landmark {
     pub id: String,
     /// Name.
     pub name: String,
-    /// peak, pass, hut, water, settlement.
+    /// peak, pass, hut, settlement.
     pub kind: String,
     /// Elevation, if known.
     pub ele: Option<f64>,
