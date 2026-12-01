@@ -55,7 +55,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | RustFS (S3-compatible files; MinIO is discontinued) | `rustfs/rustfs:1.0.5` | S3 `:9000`, console http://127.0.0.1:9001/rustfs/console/ |
 | Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
 | aret-identity / aret-tracks / aret-places | built from this repo | `:8081` / `:8082` / `:8083` |
-| Gateway + test web app (Caddy) | `caddy:2.11-alpine` | **http://127.0.0.1:8080** |
+| Gateway + test web app (Caddy + rate limits) | built from [dev/gateway/Dockerfile](dev/gateway/Dockerfile) (`caddy:2.11` + `caddy-ratelimit`) | **http://127.0.0.1:8080** |
 | Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `ghcr.io/valhalla/valhalla-scripted:3.9.3` | `:8002` |
 | Uptime Kuma (status of every service; monitors in [dev/uptime-kuma](dev/uptime-kuma/README.md)) | `louislam/uptime-kuma:2.5.12-slim-rootless` | **http://127.0.0.1:3001** |
 
@@ -285,6 +285,21 @@ docker compose --profile routing up -d         # first start builds the routing 
 
 The test console's **Plan your own route** card adds points from the place search or by clicking the map
 ("Pick on the map"), reorders and removes them, and shows the route with the tour detail card.
+
+## Rate limits
+The gateway blocks an address that sends too many requests: **429 Too Many Requests**, a `Retry-After`
+header and a problem+json body. Limits per client IP, over a sliding minute
+([Caddyfile](dev/gateway/Caddyfile), module [caddy-ratelimit](https://github.com/mholt/caddy-ratelimit)):
+
+| What | Limit |
+|---|---|
+| Account forms: login, registration, recovery, verification, settings (`POST /kratos/self-service/*`) | 10 / minute |
+| Route planning (`/api/places/v1/plan*`) | 60 / minute |
+| Any other API call (`/api/*`, `/kratos/*`) | 300 / minute |
+
+The test page's own files aren't limited, and services calling each other inside the stack (Kratos web hooks,
+Uptime Kuma) don't go through the gateway. **Behind Cloudflare** (ADR-0019) Caddy must list Cloudflare's
+addresses as `trusted_proxies`, or hikers would share the limits of a few Cloudflare addresses.
 
 ## Account deletion (GDPR right to erasure)
 `DELETE /v1/account` on aret-identity (aret-backend#13); the test console has a **Delete my account** button.
