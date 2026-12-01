@@ -213,11 +213,33 @@ services:
       # Where the weekly catalogue is published (aret-maps); a local folder works too, e.g.
       # mount ../aret-maps/out/catalogue and set /catalogue
       PLACES_CATALOGUE: https://aret-tiles.pages.dev/catalogue/
+      # Route planning (POST /v1/plan): Valhalla from the `routing` profile; without it, plans
+      # answer 503. Elevation from aret-maps' published terrain tiles.
+      ROUTING_URL: http://routing:8002/
+      TERRAIN_TILES: https://aret-tiles.pages.dev/terrain/
     ports:
       - "127.0.0.1:8083:8080"
     depends_on:
       postgres-setup:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  routing:   # Valhalla (ADR-0006): routes over every path, track and road, for "plan your own route"
+    image: ghcr.io/valhalla/valhalla-scripted:3.9.3   # MIT; amd64 + arm64
+    profiles: ["routing"]   # needs the extract: run aret-maps/scripts/build-routing.sh first
+    volumes:
+      # aret-maps' cut of the pilot region (pilot.osm.pbf); Valhalla writes its graph next to it on
+      # first start (a few minutes), then reuses it. Delete valhalla_tiles.tar to rebuild.
+      - ${ARET_ROUTING_DIR:-../aret-maps/out/routing}:/custom_files
+    environment:
+      use_tiles_ignore_pbf: "True"
+      build_elevation: "True"     # elevation for the hill costs (Valhalla's own 30 m tiles)
+      build_admins: "True"        # country access rules for pedestrians
+      build_time_zones: "False"   # only for timed transit/driving
+      use_default_speeds_config: "False"   # car speeds, not needed for walking
+      server_threads: "2"         # Colima's 4 GB VM: more threads, more memory while building
+    ports:
+      - "127.0.0.1:8002:8002"   # internal in production; open here to try the API by hand
     restart: unless-stopped
 
   # ---------------------------------------------------------------- monitoring

@@ -180,3 +180,18 @@ input[type="file"] { flex: 1; min-width: 0; }
 .waypoints small { color: var(--muted); }
 a.button { text-decoration: none; display: inline-block; border-radius: 8px; padding: 8px 14px; font-size: 14px; }
 a.button.ghost { color: var(--text); border: 1px solid var(--line); }
+
+/* Route planner */
+.plan-card { grid-column: 1 / -1; }
+.plan-add { display: flex; gap: 0.6rem; align-items: flex-end; flex-wrap: wrap; }
+.plan-add label { flex: 1; min-width: 220px; }
+.plan-add input { width: 100%; }
+#plan-pick[aria-pressed="true"] { background: var(--orange); color: #fff; border-color: var(--orange); }
+.plan-points { margin: 0.6rem 0 0; padding: 0; list-style: none; display: grid; gap: 0.3rem; }
+.plan-points li { display: flex; gap: 0.5rem; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+.plan-points .plan-label { flex: none; width: 22px; height: 22px; border-radius: 50%; background: #222; color: #fff;
+  display: grid; place-items: center; font-size: 11px; font-weight: 700; border: 2px solid #fff; }
+.plan-points .plan-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-points button { padding: 2px 8px; }
+.plan-options { display: flex; gap: 1.2rem; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
+.chart-mode { margin-top: 0.3rem; }

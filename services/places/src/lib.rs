@@ -12,13 +12,15 @@ pub mod catalogue;
 pub mod db;
 pub mod detail;
 pub mod network;
+pub mod plan;
+pub mod terrain;
 pub mod tours;
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::FromRef;
-use axum::routing::get;
+use axum::routing::{get, post};
 use sqlx::PgPool;
 
 /// Shared state of the search API.
@@ -28,6 +30,22 @@ pub struct AppState {
     pub pool: PgPool,
     /// The trail network for tours, built once per catalogue.
     pub tours: Arc<api::TourCache>,
+    /// The routing engine for planned routes (Valhalla), if configured.
+    pub routing: Option<Arc<plan::Routing>>,
+    /// Elevation for planned routes.
+    pub terrain: Arc<terrain::Terrain>,
+}
+
+impl FromRef<AppState> for Option<Arc<plan::Routing>> {
+    fn from_ref(state: &AppState) -> Self {
+        state.routing.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<terrain::Terrain> {
+    fn from_ref(state: &AppState) -> Self {
+        Arc::clone(&state.terrain)
+    }
 }
 
 impl FromRef<AppState> for PgPool {
@@ -43,12 +61,27 @@ impl FromRef<AppState> for Arc<api::TourCache> {
 }
 
 impl AppState {
-    /// State with an empty tour cache.
+    /// State with an empty tour cache, no routing engine and the published terrain tiles.
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
             tours: Arc::new(api::TourCache::default()),
+            routing: None,
+            terrain: Arc::new(
+                terrain::Terrain::new(terrain::DEFAULT_TERRAIN).expect("a fixed, valid URL"),
+            ),
         }
+    }
+
+    /// With a routing engine for planned routes and the given terrain tiles.
+    pub fn with_planning(
+        mut self,
+        routing: Option<plan::Routing>,
+        terrain: terrain::Terrain,
+    ) -> Self {
+        self.routing = routing.map(Arc::new);
+        self.terrain = Arc::new(terrain);
+        self
     }
 }
 
@@ -60,6 +93,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/routes/{osm_id}", get(api::route_detail))
         .route("/v1/routes/{osm_id}/gpx", get(api::route_gpx))
         .route("/v1/tours", get(api::tours_to))
+        .route("/v1/plan", post(plan::plan_route))
+        .route("/v1/plan/gpx", post(plan::plan_gpx))
         .route("/v1/tours/detail", get(api::tour_detail))
         .route("/v1/tours/gpx", get(api::tour_gpx))
         .with_state(state)
