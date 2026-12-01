@@ -77,7 +77,13 @@ async fn loads_once_then_skips_an_unchanged_catalogue() {
             .fetch_one(&db.pool)
             .await
             .expect("count");
-    assert_eq!(counts, (32, 81));
+    // The fixture's 35 springs and drinking-water points are never loaded
+    assert_eq!(counts, (32, 46));
+    let water: i64 = sqlx::query_scalar("SELECT count(*) FROM places WHERE kind = 'water'")
+        .fetch_one(&db.pool)
+        .await
+        .expect("count");
+    assert_eq!(water, 0, "no water points");
     db.drop_database().await;
 }
 

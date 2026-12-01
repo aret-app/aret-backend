@@ -12,25 +12,9 @@ const FONT = ["Noto Sans Regular"];
 const NAME = ["coalesce", ["get", "name:it"], ["get", "name"]];
 
 // Pre-built routes (aret-maps#4, ADR-0015): OpenStreetMap hiking relations, mostly CAI trails.
-// Colour = difficulty, only from tags; dashed = incomplete (gaps are never bridged).
-export const DIFFICULTY_COLORS = {
-  T: "#2e9d4b", // turistico
-  E: "#d7301f", // escursionistico
-  EE: "#1f3a93", // per escursionisti esperti
-  EEA: "#7b3fa0", // attrezzato (EEA, EEA:F, EEA:PD, EEA:D)
-  unknown: "#8a8a8a",
-};
-const ROUTE_COLOR = [
-  "case",
-  ["==", ["slice", ["get", "difficulty"], 0, 3], "EEA"], DIFFICULTY_COLORS.EEA,
-  [
-    "match", ["get", "difficulty"],
-    "T", DIFFICULTY_COLORS.T,
-    "E", DIFFICULTY_COLORS.E,
-    "EE", DIFFICULTY_COLORS.EE,
-    DIFFICULTY_COLORS.unknown,
-  ],
-];
+// One colour, the red of CAI waymarks: the difficulty is in each route's details and in a tour's
+// overview, not in the map's colours. Dashed = incomplete (gaps are never bridged).
+const ROUTE_COLOR = "#d7301f";
 const ROUTE_WIDTH = ["interpolate", ["linear"], ["zoom"], 9, 1, 12, 2.5, 15, 4];
 // MapLibre only allows "zoom" at the top of an expression, so the highlight has its own scale
 const SELECTED_WIDTH = ["interpolate", ["linear"], ["zoom"], 9, 4, 12, 8, 15, 12];

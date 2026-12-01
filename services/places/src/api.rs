@@ -94,7 +94,7 @@ pub async fn search_places(
     let data = data_info(&pool).await?;
 
     // Similarity of the whole name, or of the words typed within the name; exact and prefix
-    // matches first; among similar matches, peaks, passes and huts before villages and springs
+    // matches first; among similar matches, peaks, passes and huts before villages
     let rows: Vec<PlaceRow> = sqlx::query_as(
         "WITH q AS (SELECT search_text($1) AS t) \
          SELECT id, kind, type, name, ele, ST_X(geom), ST_Y(geom), \
@@ -718,7 +718,7 @@ pub struct TourIndex {
     pub network: crate::network::Network,
     /// Car parks and villages attached to the network.
     pub starts: Vec<crate::tours::Access>,
-    /// Peaks, passes, huts, water and villages a tour can pass.
+    /// Named peaks, passes, huts and villages a tour can pass.
     pub landmarks: crate::detail::Landmarks,
 }
 
@@ -784,10 +784,10 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
     )
     .fetch_all(pool)
     .await?;
-    // Named peaks, passes, huts and villages; water even unnamed (worth knowing where it is)
+    // Named peaks, passes, huts and villages (never water: Aret doesn't point hikers to drinking water)
     let landmark_rows: Vec<LandmarkRow> = sqlx::query_as(
-        "SELECT id, name, kind, type, ele, ST_X(geom), ST_Y(geom) FROM places \
-         WHERE (kind IN ('settlement', 'peak', 'pass', 'hut') AND name IS NOT NULL) OR kind = 'water'",
+        "SELECT id, name, kind, ele, ST_X(geom), ST_Y(geom) FROM places \
+         WHERE kind IN ('settlement', 'peak', 'pass', 'hut') AND name IS NOT NULL",
     )
     .fetch_all(pool)
     .await?;
@@ -893,21 +893,13 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
         let landmarks = crate::detail::Landmarks::new(
             landmark_rows
                 .into_iter()
-                .map(
-                    |(id, name, kind, kind_type, ele, lon, lat)| crate::detail::Landmark {
-                        name: name.unwrap_or_else(|| {
-                            match kind_type.as_deref() {
-                                Some("spring") => "Spring",
-                                _ => "Drinking water",
-                            }
-                            .to_owned()
-                        }),
-                        id,
-                        kind,
-                        ele,
-                        position: (lon, lat),
-                    },
-                )
+                .map(|(id, name, kind, ele, lon, lat)| crate::detail::Landmark {
+                    name,
+                    id,
+                    kind,
+                    ele,
+                    position: (lon, lat),
+                })
                 .collect(),
         );
         TourIndex {
@@ -929,16 +921,8 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
     Ok(index)
 }
 
-/// id, name, kind, type, elevation, longitude, latitude of a landmark.
-type LandmarkRow = (
-    String,
-    Option<String>,
-    String,
-    Option<String>,
-    Option<f64>,
-    f64,
-    f64,
-);
+/// id, name, kind, elevation, longitude, latitude of a landmark.
+type LandmarkRow = (String, String, String, Option<f64>, f64, f64);
 
 /// osm_id, name, ref, CAI trail, difficulty, geometry (GeoJSON), profiles.
 type RouteRow = (

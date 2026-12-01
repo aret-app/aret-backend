@@ -194,4 +194,5 @@ a.button.ghost { color: var(--text); border: 1px solid var(--line); }
 .plan-points .plan-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-points button { padding: 2px 8px; }
 .plan-options { display: flex; gap: 1.2rem; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
-.chart-mode { margin-top: 0.3rem; }
+.tour-grades { margin: 0.2rem 0; color: var(--muted); }
+.tour-grades abbr { color: var(--text); text-decoration: underline dotted; cursor: help; }
