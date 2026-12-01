@@ -21,7 +21,8 @@ impl Credit {
     /// Radar-DPC, the national radar mosaic of the Protezione Civile.
     pub fn radar() -> Self {
         Self {
-            attribution: "Radar-DPC, Dipartimento della Protezione Civile".to_owned(),
+            attribution: "Radar-DPC, Dipartimento della Protezione Civile; colours adapted by Aret"
+                .to_owned(),
             license: "CC BY-SA".to_owned(),
             url: "https://radar.protezionecivile.it/".to_owned(),
         }
@@ -57,6 +58,31 @@ pub struct RadarFrame {
     pub tiles: String,
 }
 
+/// One step of the radar's colour scale.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct LegendStep {
+    /// Rain rate where the step starts, mm/h.
+    pub from_mm_h: f64,
+    /// `#RRGGBB`.
+    pub color: String,
+    /// 0 to 1.
+    pub opacity: f64,
+}
+
+impl LegendStep {
+    /// Aret's rain scale ([`crate::palette::RAIN_SCALE`]).
+    pub fn scale() -> Vec<Self> {
+        crate::palette::RAIN_SCALE
+            .iter()
+            .map(|step| Self {
+                from_mm_h: step.from_mm_h,
+                color: crate::palette::hex(step.rgba),
+                opacity: (f64::from(step.rgba[3]) / 255.0 * 100.0).round() / 100.0,
+            })
+            .collect()
+    }
+}
+
 /// `GET /v1/radar`: the frames of the last two hours.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct RadarAnswer {
@@ -74,6 +100,8 @@ pub struct RadarAnswer {
     pub bounds: [f64; 4],
     /// True when the newest frame is more than 15 minutes old: show it as outdated.
     pub stale: bool,
+    /// The colours: rain rate (mm/h) from which each applies. Below the first, nothing is drawn.
+    pub legend: Vec<LegendStep>,
     /// Source credit.
     pub data: Credit,
 }

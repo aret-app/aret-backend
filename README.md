@@ -335,8 +335,8 @@ in production.
 
 | Endpoint | What |
 |---|---|
-| `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), credit |
-| `GET /v1/radar/{frame}/{z}/{x}/{y}` | One PNG tile, as published by Radar-DPC; never changes, cached 2 h. 204 outside the region |
+| `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), the colour `legend` (mm/h → colour), credit |
+| `GET /v1/radar/{frame}/{z}/{x}/{y}` | One PNG tile, repainted in Aret's blue rain scale; never changes, cached 2 h. 204 outside the region |
 | `GET /v1/forecast?lat=&lon=` | Hourly rain for 48 h at the nearest grid point; 404 outside the region, 503 until the first fetch |
 | `POST /v1/route` | `{points: [[lon, lat, ele?]…], start, pace, walking_min?, length_m?}` → every 500 m: distance, arrival, rain, chance, storm; plus `rain_likely_from` (chance ≥ 50 %) and `storm_risk_from` |
 
@@ -348,6 +348,11 @@ in production.
 - **Numbers only, never a promise of dry weather:** no field says "dry". An absent `rain_likely_from` doesn't
   mean it won't rain: summer storms form within minutes. The forecast is hourly because the models behind it
   are; finer steps would only be interpolation.
+- **One colour scale:** Radar-DPC's tiles come in its own colours (cyan to purple); weather-svc reads the
+  rain rate back from each pixel (the nearest point on Radar-DPC's legend ramp) and repaints it in Aret's
+  **blue scale**, light blue for drizzle to deep blue for downpours and violet above 100 mm/h, dropping the
+  grey veil of the radar's area (`palette.rs`). The demo uses the same scale. Allowed by Radar-DPC's
+  CC BY-SA, credited as "colours adapted by Aret".
 - The radar frames carry the time weather-svc fetched them (on the 5-minute step); the radar itself runs a few
   minutes behind. Radar-DPC's WMTS only serves the latest picture, which is why we keep the history.
 

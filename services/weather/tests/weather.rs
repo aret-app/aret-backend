@@ -39,17 +39,22 @@ async fn serve(app: Router) -> SocketAddr {
     address
 }
 
-/// WMTS GetTile: a "PNG" naming the tile.
-async fn fake_tile(Query(query): Query<HashMap<String, String>>) -> Vec<u8> {
-    let mut png = b"\x89PNG".to_vec();
-    png.extend(
-        format!(
-            "{}/{}/{}",
-            query["tilematrix"], query["tilecol"], query["tilerow"]
-        )
-        .bytes(),
-    );
-    png
+/// WMTS GetTile: a 2 × 1 tile in Radar-DPC's colours: 30 mm/h (between green and yellow) on the
+/// left, the grey veil of the radar's area on the right; the zoom decides nothing.
+async fn fake_tile(Query(_): Query<HashMap<String, String>>) -> Vec<u8> {
+    let dpc = [125, 250, 0, 179, 0, 0, 0, 51];
+    aret_weather::palette::encode_rgba(&dpc, 2, 1)
+        .expect("encode")
+        .to_vec()
+}
+
+/// The pixels of a PNG.
+fn pixels(png: &[u8]) -> Vec<u8> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(png));
+    let mut reader = decoder.read_info().expect("PNG");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("size")];
+    reader.next_frame(&mut pixels).expect("pixels");
+    pixels
 }
 
 /// Open-Meteo: 48 hours per location, rain likely from 13:00 UTC tomorrow, a storm from 15:00.
@@ -123,6 +128,14 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let list: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(list["stale"], false);
     assert_eq!(list["data"]["license"], "CC BY-SA");
+    assert!(
+        list["data"]["attribution"]
+            .as_str()
+            .is_some_and(|a| a.contains("colours adapted"))
+    );
+    assert_eq!(list["legend"][0]["from_mm_h"], 0.5);
+    assert_eq!(list["legend"][0]["color"], "#A6D8FF");
+    assert_eq!(list["legend"].as_array().map(Vec::len), Some(7));
     let template = list["frames"][0]["tiles"]
         .as_str()
         .expect("template")
@@ -138,7 +151,10 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     };
     let (status, png) = call(&app, get_json(&tile(8, 135, 92))).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(&png[..], b"\x89PNGEPSG:900913:8/135/92");
+    // Repainted in Aret's blue scale; the veil dropped
+    let mut expected = aret_weather::palette::rain_rgba(30.0).to_vec();
+    expected.extend([0, 0, 0, 0]);
+    assert_eq!(pixels(&png), expected);
     let (status, _) = call(&app, get_json(&tile(8, 200, 92))).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "outside the region");
     let (status, _) = call(&app, get_json("/v1/radar/200001010000/8/135/92")).await;

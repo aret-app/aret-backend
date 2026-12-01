@@ -1369,6 +1369,31 @@
           }
         }
       },
+      "LegendStep": {
+        "type": "object",
+        "description": "One step of the radar's colour scale.",
+        "required": [
+          "from_mm_h",
+          "color",
+          "opacity"
+        ],
+        "properties": {
+          "from_mm_h": {
+            "type": "number",
+            "format": "double",
+            "description": "Rain rate where the step starts, mm/h."
+          },
+          "color": {
+            "type": "string",
+            "description": "`#RRGGBB`."
+          },
+          "opacity": {
+            "type": "number",
+            "format": "double",
+            "description": "0 to 1."
+          }
+        }
+      },
       "LineString": {
         "type": "object",
         "description": "A GeoJSON LineString.",
@@ -1913,6 +1938,7 @@
           "max_zoom",
           "bounds",
           "stale",
+          "legend",
           "data"
         ],
         "properties": {
@@ -1951,6 +1977,13 @@
           "stale": {
             "type": "boolean",
             "description": "True when the newest frame is more than 15 minutes old: show it as outdated."
+          },
+          "legend": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LegendStep"
+            },
+            "description": "The colours: rain rate (mm/h) from which each applies. Below the first, nothing is drawn."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",

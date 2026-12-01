@@ -74,19 +74,6 @@ fn cells(region: &Region, time: OffsetDateTime) -> [Cell; 2] {
     ]
 }
 
-/// The colour for a rain rate: transparent when dry, then light blue to red.
-fn colour(mm_h: f64) -> [u8; 4] {
-    match mm_h {
-        r if r < 0.2 => [0, 0, 0, 0],
-        r if r < 1.0 => [120, 190, 255, 150],
-        r if r < 3.0 => [40, 120, 255, 175],
-        r if r < 7.0 => [40, 190, 70, 190],
-        r if r < 15.0 => [245, 215, 40, 200],
-        r if r < 30.0 => [245, 135, 20, 210],
-        _ => [225, 30, 30, 220],
-    }
-}
-
 /// Longitude and latitude of a pixel's centre.
 fn pixel_position(tile: TileId, px: u32, py: u32) -> (f64, f64) {
     let tiles = f64::from(1_u32 << tile.zoom);
@@ -104,18 +91,10 @@ fn tile_png(tile: TileId, cells: &[Cell]) -> Bytes {
         for px in 0..TILE {
             let (lon, lat) = pixel_position(tile, px, py);
             let rain: f64 = cells.iter().map(|cell| cell.rain_at(lon, lat)).sum();
-            pixels.extend_from_slice(&colour(rain));
+            pixels.extend_from_slice(&crate::palette::rain_rgba(rain));
         }
     }
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, TILE, TILE);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(&pixels))
-        .expect("encoding a PNG in memory never fails");
-    Bytes::from(png)
+    crate::palette::encode_rgba(&pixels, TILE, TILE).expect("encoding a PNG in memory never fails")
 }
 
 /// A made-up radar frame at `time`.
@@ -245,13 +224,6 @@ mod tests {
             (cells(&region, start)[0].rain_at(lon(0), cells(&region, start)[0].lat) - 30.0).abs()
                 < 1e-9
         );
-    }
-
-    #[test]
-    fn colours_by_rain_rate() {
-        assert_eq!(colour(0.1)[3], 0);
-        assert_eq!(colour(0.5), [120, 190, 255, 150]);
-        assert_eq!(colour(40.0), [225, 30, 30, 220]);
     }
 
     #[test]
