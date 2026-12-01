@@ -283,6 +283,10 @@ region:
 docker compose --profile routing up -d         # first start builds the routing graph (~2 min)
 ```
 
+Valhalla runs lean, as planned for a 4 GB server (ADR-0019): no Valhalla elevation data (our elevation comes
+from TINITALY) and a 256 MB tile cache, set by the service's start command in `compose.yaml`. It uses ~60 MB
+for the pilot region.
+
 The test console's **Plan your own route** card adds points from the place search or by clicking the map
 ("Pick on the map"), reorders and removes them, and shows the route with the tour detail card.
 
