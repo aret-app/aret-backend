@@ -1258,6 +1258,7 @@ $("#rain-form").addEventListener("submit", async (event) => {
   const rain = result.data;
   const at = (moment) => `km ${(moment.distance_m / 1000).toFixed(1)}, ${clock(moment.arrival)}`;
   $("#rain-summary").textContent = [
+    rain.data.attribution.startsWith("DEMO") ? "DEMO DATA, not real weather" : null,
     `⏱ ${hoursMinutes(rain.duration_min)} at this pace`,
     rain.rain_likely_from ? `chance of rain ≥ 50 % from ${at(rain.rain_likely_from)}` : "chance of rain < 50 % all the way",
     rain.storm_risk_from ? `thunderstorm forecast from ${at(rain.storm_risk_from)}` : null,

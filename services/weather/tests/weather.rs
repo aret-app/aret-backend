@@ -295,3 +295,34 @@ async fn reports_open_meteo_asking_to_slow_down() {
             .is_some_and(|at| at > now + time::Duration::hours(23))
     );
 }
+
+#[tokio::test]
+async fn demo_mode_says_so_everywhere() {
+    let region = Region::default();
+    let state = AppState::demo(region);
+    let now = OffsetDateTime::now_utc();
+    state.radar.push(aret_weather::demo::radar_frame(
+        &region,
+        radar::on_step(now),
+    ));
+    state
+        .forecast
+        .set(aret_weather::demo::forecast_grid(&region, now));
+    let app = router(state);
+
+    let (_, body) = call(&app, get_json("/v1/radar")).await;
+    let radar: Value = serde_json::from_slice(&body).expect("json");
+    assert!(
+        radar["product"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("DEMO"))
+    );
+    assert!(
+        radar["data"]["attribution"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("DEMO"))
+    );
+    let (_, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
+    let forecast: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(forecast["data"]["license"], "none");
+}

@@ -13,6 +13,7 @@
 
 pub mod api;
 pub mod budget;
+pub mod demo;
 pub mod forecast;
 pub mod radar;
 pub mod region;
@@ -35,6 +36,8 @@ pub struct AppState {
     pub radar: Arc<radar::RadarCache>,
     /// The forecast grid.
     pub forecast: Arc<forecast::ForecastCache>,
+    /// Made-up weather ([`demo`]): every answer's credit says so.
+    pub demo: bool,
 }
 
 impl AppState {
@@ -44,6 +47,15 @@ impl AppState {
             region,
             radar: Arc::default(),
             forecast: Arc::new(forecast::ForecastCache::new(refresh)),
+            demo: false,
+        }
+    }
+
+    /// The same, serving made-up weather ([`demo`]).
+    pub fn demo(region: region::Region) -> Self {
+        Self {
+            demo: true,
+            ..Self::new(region, forecast::DEFAULT_REFRESH)
         }
     }
 }

@@ -6,6 +6,7 @@ use std::time::Duration;
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
 use aret_weather::budget::{self, CallBudget};
+use aret_weather::demo;
 use aret_weather::forecast::{self, Calls, ForecastSource};
 use aret_weather::radar::{self, RadarSource};
 use aret_weather::region::{self, Region};
@@ -30,6 +31,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("weather", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
     let region: Region = from_env(region::REGION_ENV, Region::default())?;
+    let demo_on = std::env::var(demo::DEMO_ENV)
+        .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"));
+    if demo_on {
+        // Made-up weather: nothing fetched, nothing saved, every credit says DEMO
+        let state = aret_weather::AppState::demo(region);
+        tokio::spawn(demo::run(
+            region,
+            std::sync::Arc::clone(&state.radar),
+            std::sync::Arc::clone(&state.forecast),
+        ));
+        let app = server::base_router(&config).merge(aret_weather::router(state));
+        server::serve(app, &config).await?;
+        return Ok(());
+    }
     let radar_url =
         std::env::var(radar::RADAR_ENV).unwrap_or_else(|_| radar::DEFAULT_RADAR.to_owned());
     let forecast_url = std::env::var(forecast::FORECAST_ENV)
