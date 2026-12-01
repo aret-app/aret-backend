@@ -120,6 +120,9 @@ reloads on every save. It runs on `http://127.0.0.1:5500` and calls the gateway 
 allows exactly that origin with cookies. Use `127.0.0.1`, not `localhost`, or the browser treats the
 login cookies as third-party and drops them. The stack must be running (`docker compose up -d`).
 
+**The Flutter app's web dev server** ([aret-app](https://github.com/aret-app/aret-app)) runs on
+`http://127.0.0.1:5600`; the gateway allows that origin with cookies too (and no other).
+
 ## Login check (session JWTs)
 Services never call Kratos per request ([ADR-0008](https://github.com/aret-app/aret-docs/blob/main/docs/adr/0008-authentication.md)):
 

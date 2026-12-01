@@ -69,12 +69,13 @@
 		respond `{"type":"about:blank","title":"Too Many Requests","status":429,"detail":"too many requests from this address; wait and try again"}` 429
 	}
 
-	# Also allow the console to run from VS Code Live Server ("Go Live", http://127.0.0.1:5500),
-	# with cookies. Only that exact origin; use 127.0.0.1, not localhost, or the login cookies
-	# count as third-party and the browser drops them.
-	@liveServer header Origin http://127.0.0.1:5500
-	header @liveServer {
-		Access-Control-Allow-Origin "http://127.0.0.1:5500"
+	# Local development pages on other ports may call the APIs with cookies: the console from VS Code
+	# Live Server ("Go Live", http://127.0.0.1:5500) and the Flutter app's web dev server
+	# (aret-app, http://127.0.0.1:5600). Only these exact origins; use 127.0.0.1, not localhost, or
+	# the login cookies count as third-party and the browser drops them.
+	@devOrigin header_regexp devOrigin Origin ^http://127\.0\.0\.1:(5500|5600)$
+	header @devOrigin {
+		Access-Control-Allow-Origin "{re.devOrigin.0}"
 		Access-Control-Allow-Credentials "true"
 		Access-Control-Allow-Headers "Accept, Content-Type, Authorization"
 		Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS"
@@ -83,11 +84,11 @@
 		Vary Origin
 	}
 	# Browsers ask permission first ("preflight") for JSON POSTs; answer it here
-	@liveServerPreflight {
+	@devOriginPreflight {
 		method OPTIONS
-		header Origin http://127.0.0.1:5500
+		header_regexp Origin ^http://127\.0\.0\.1:(5500|5600)$
 	}
-	handle @liveServerPreflight {
+	handle @devOriginPreflight {
 		respond 204
 	}
 
