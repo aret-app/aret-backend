@@ -22,10 +22,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
     cargo build --locked --profile "$PROFILE" --package "$SERVICE" \
  && cp "target/$PROFILE/$SERVICE" /service
+# An empty folder the runtime user may write to (weather-svc keeps its data there, WEATHER_DATA_DIR);
+# a Docker volume mounted on it starts with its owner
+RUN mkdir -p /data
 
 # ---- Stage 2: minimal runtime image — no shell, no package manager, runs as non-root
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /service /service
+COPY --from=build --chown=65532:65532 /data /data
 ENV ARET_HTTP_ADDR=0.0.0.0:8080 \
     ARET_LOG_FORMAT=json
 EXPOSE 8080

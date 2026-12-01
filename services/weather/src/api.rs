@@ -129,7 +129,7 @@ pub async fn forecast(
         lat: point.lat,
         hours,
         fetched_at: grid.fetched_at,
-        stale: grid.is_stale(now),
+        stale: state.forecast.is_stale(&grid, now),
         data: Credit::forecast(),
     }))
 }
@@ -192,7 +192,7 @@ pub async fn route_rain(
         duration_min,
         beyond_forecast,
         fetched_at: grid.fetched_at,
-        stale: grid.is_stale(OffsetDateTime::now_utc()),
+        stale: state.forecast.is_stale(&grid, OffsetDateTime::now_utc()),
         data: Credit::forecast(),
     }))
 }

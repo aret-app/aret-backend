@@ -18,7 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
-tokio.workspace = true
+# files in WEATHER_DATA_DIR
+tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 utoipa.workspace = true
 

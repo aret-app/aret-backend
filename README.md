@@ -296,13 +296,28 @@ The test console's **Plan your own route** card adds points from the place searc
 ## Weather (aret-weather)
 Rain radar and rain along a route for the region (ADR-0018, #26, #27). Like the maps, the data is **fetched on
 a schedule for the whole region** and served from our copy, so no hiker's request or position reaches a
-third party (ADR-0017). No database: everything is in memory, and after a restart the radar animation
-refills over two hours.
+third party (ADR-0017). No database: the data is served from memory and kept in `WEATHER_DATA_DIR` (Compose:
+volume `weather-data`), so a restart reuses it.
+
+**Calls to the sources never grow with the number of hikers**: hikers only reach our copy, radar tiles never
+change (cached by phones and, in production, the CDN), and the gateway limits each address. When things go
+wrong, three safeguards keep Open-Meteo's calls down:
+- **A hard cap over any 24 hours** (`WEATHER_FORECAST_DAILY_CALLS`, default 4,000; free tier 10,000),
+  checked and **recorded on disk before every call**, so even a crash loop can't pass it. Over the cap the
+  fetch is skipped (logged as an error) until there's room.
+- **Back-off after failures:** 10 min, 20, 40… up to the refresh interval, and at least Open-Meteo's
+  `Retry-After` when it answers 429.
+- **Nothing is fetched twice:** a saved forecast younger than the refresh interval and saved radar frames are
+  reused after a restart; at most one radar fetch per 5-minute step.
+
+Developer stacks (Compose) fetch the forecast every **12 h** with a cap of 1,500, so a few stacks behind one
+office address stay far from the free tier. Each running copy of the service fetches on its own: run **one**
+in production.
 
 | Source | What | How often | Licence and credit |
 |---|---|---|---|
 | [Radar-DPC](https://dpc-radar.readthedocs.io) (Protezione Civile), public WMTS, layer `radar:sri` | Rain radar: surface rainfall intensity, radar + rain gauges, ~1 km | 12 tiles (zoom 5–8 over the region) every 5 min; 2 h kept | CC BY-SA, "Radar-DPC, Dipartimento della Protezione Civile" |
-| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | ~300 grid points (0.1°) every 3 h: ~2,400 calls a day, free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
+| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | ~300 grid points (0.1°) every 3 h (12 h in Compose): ~2,400 calls a day, free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
 
 | Endpoint | What |
 |---|---|
@@ -438,6 +453,10 @@ Rules (all tested end to end):
 | `NATS_URL` | — (required by aret-identity) | e.g. `nats://127.0.0.1:4222` |
 | `NATS_URL` (aret-tracks) | — (required) | Same as above: tracks purges on `user.deleted` |
 | `PLACES_CATALOGUE` | `https://aret-tiles.pages.dev/catalogue/` | aret-places: catalogue URL or local folder |
+| `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
+| `WEATHER_FORECAST_REFRESH_HOURS` | `3` | aret-weather: hours between Open-Meteo fetches, 1–24 (Compose: `12`) |
+| `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (Compose: `1500`) |
+| `WEATHER_REGION` / `RADAR_WMTS` / `OPEN_METEO_URL` | pilot box / Radar-DPC / Open-Meteo | aret-weather: area and sources |
 | `KRATOS_ADMIN_URL` | — (required by aret-identity) | Kratos admin API, e.g. `http://127.0.0.1:4434`; private network only |
 | `ARET_KRATOS_WEBHOOK_SECRET` | — (required by aret-identity) | Shared secret of the Kratos web hook, ≥ 32 characters (`KRATOS_WEBHOOK_SECRET` in `.env`) |
 | `ARET_JWKS_PATH` | `dev/secrets/jwks.public.json` | Public keys that verify Kratos session JWTs (services with login) |

@@ -7,14 +7,18 @@
 //! - [`forecast`]: an Open-Meteo grid every 3 hours.
 //! - [`route`]: arrival times along a route and the forecast at each.
 //!
-//! Nothing is stored on disk: after a restart the radar animation refills over two hours.
+//! The number of calls to the sources never depends on the number of hikers. With
+//! `WEATHER_DATA_DIR` set, the data and the forecast call record are also kept on disk
+//! ([`store`]), so a restart reuses them instead of fetching again.
 
 pub mod api;
+pub mod budget;
 pub mod forecast;
 pub mod radar;
 pub mod region;
 pub mod route;
 pub mod schema;
+pub mod store;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,12 +38,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Empty caches over `region`.
-    pub fn new(region: region::Region) -> Self {
+    /// Empty caches over `region`, for a forecast fetched every `refresh`.
+    pub fn new(region: region::Region, refresh: Duration) -> Self {
         Self {
             region,
             radar: Arc::default(),
-            forecast: Arc::default(),
+            forecast: Arc::new(forecast::ForecastCache::new(refresh)),
         }
     }
 }

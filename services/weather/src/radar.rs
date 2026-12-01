@@ -14,6 +14,7 @@ use axum::body::Bytes;
 use time::OffsetDateTime;
 
 use crate::region::{Region, TileId};
+use crate::store::Store;
 
 /// Environment variable: the WMTS endpoint (KVP), for tests or a mirror.
 pub const RADAR_ENV: &str = "RADAR_WMTS";
@@ -65,6 +66,19 @@ impl Frame {
     pub fn id(&self) -> String {
         frame_id(self.time)
     }
+}
+
+/// The time of a frame id (`YYYYMMDDhhmm`, UTC).
+pub fn parse_frame_id(id: &str) -> Option<OffsetDateTime> {
+    if id.len() != 12 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number = |range: std::ops::Range<usize>| id[range].parse::<u16>().ok();
+    let month = time::Month::try_from(number(4..6)? as u8).ok()?;
+    let date = time::Date::from_calendar_date(i32::from(number(0..4)?), month, number(6..8)? as u8)
+        .ok()?;
+    let clock = time::Time::from_hms(number(8..10)? as u8, number(10..12)? as u8, 0).ok()?;
+    Some(time::PrimitiveDateTime::new(date, clock).assume_utc())
 }
 
 /// `YYYYMMDDhhmm` in UTC.
@@ -197,18 +211,47 @@ pub fn on_step(time: OffsetDateTime) -> OffsetDateTime {
         .expect("a rounded-down valid time is valid")
 }
 
-/// Fetches a frame every 5 minutes, forever. A failed frame is logged and skipped; the API says
-/// `stale` once the newest frame is 15 minutes old.
-pub async fn run_updates(source: RadarSource, region: Region, cache: std::sync::Arc<RadarCache>) {
+/// Fetches a frame every 5 minutes, forever; at most one fetch per 5-minute step, even across
+/// restarts (saved frames are reused). A failed frame is logged and skipped, never retried within
+/// its step; the API says `stale` once the newest frame is 15 minutes old.
+pub async fn run_updates(
+    source: RadarSource,
+    region: Region,
+    cache: std::sync::Arc<RadarCache>,
+    store: Option<Store>,
+) {
+    if let Some(store) = &store {
+        let since = OffsetDateTime::now_utc() - STEP * FRAMES_KEPT as u32;
+        let saved = store.load_frames(since).await;
+        tracing::info!(frames = saved.len(), "saved radar frames reused");
+        for frame in saved {
+            cache.push(frame);
+        }
+    }
     loop {
         let now = OffsetDateTime::now_utc();
         let time = on_step(now);
-        match source.frame(&region, time).await {
-            Ok(frame) => {
-                tracing::info!(frame = %frame.id(), tiles = frame.tiles.len(), "radar frame fetched");
-                cache.push(frame);
+        if cache.times().last() == Some(&time) {
+            tracing::debug!("radar frame of this step already there");
+        } else {
+            match source.frame(&region, time).await {
+                Ok(frame) => {
+                    tracing::info!(frame = %frame.id(), tiles = frame.tiles.len(), "radar frame fetched");
+                    if let Some(store) = &store
+                        && let Err(error) = store.save_frame(&frame).await
+                    {
+                        tracing::warn!(%error, "could not save the radar frame");
+                    }
+                    cache.push(frame);
+                    if let Some(store) = &store {
+                        let keep: Vec<String> = cache.times().into_iter().map(frame_id).collect();
+                        if let Err(error) = store.keep_frames(&keep).await {
+                            tracing::warn!(%error, "could not delete old radar frames");
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "radar frame skipped"),
             }
-            Err(error) => tracing::warn!(%error, "radar frame skipped"),
         }
         // Next step, a minute in: the radar publishes a few minutes after each step anyway
         let next = time + STEP + Duration::from_secs(60);
@@ -242,6 +285,10 @@ mod tests {
         let time = on_step(datetime!(2026-12-01 13:24:59 UTC));
         assert_eq!(time, datetime!(2026-12-01 13:20 UTC));
         assert_eq!(frame_id(time), "202612011320");
+        assert_eq!(parse_frame_id("202612011320"), Some(time));
+        assert_eq!(parse_frame_id("202613011320"), None);
+        assert_eq!(parse_frame_id("2026120113"), None);
+        assert_eq!(parse_frame_id("20261201132x"), None);
         assert_eq!(frame_id(datetime!(2026-12-01 14:20 +1)), "202612011320");
     }
 

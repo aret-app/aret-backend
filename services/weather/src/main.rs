@@ -1,40 +1,81 @@
 //! weather-svc binary: configuration, the radar and forecast fetchers, then serve (see the library
 //! docs).
 
+use std::time::Duration;
+
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
-use aret_weather::forecast::{self, ForecastSource};
+use aret_weather::budget::{self, CallBudget};
+use aret_weather::forecast::{self, Calls, ForecastSource};
 use aret_weather::radar::{self, RadarSource};
 use aret_weather::region::{self, Region};
+use aret_weather::store::{self, Store};
 
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8084;
+
+/// `name` parsed from the environment, or `default` when unset.
+fn from_env<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
+    match std::env::var(name) {
+        Ok(text) => text
+            .trim()
+            .parse()
+            .map_err(|_| format!("{name}: can't read {text}")),
+        Err(_) => Ok(default),
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("weather", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
-    let region: Region = match std::env::var(region::REGION_ENV) {
-        Ok(text) => text.parse()?,
-        Err(_) => Region::default(),
-    };
+    let region: Region = from_env(region::REGION_ENV, Region::default())?;
     let radar_url =
         std::env::var(radar::RADAR_ENV).unwrap_or_else(|_| radar::DEFAULT_RADAR.to_owned());
     let forecast_url = std::env::var(forecast::FORECAST_ENV)
         .unwrap_or_else(|_| forecast::DEFAULT_FORECAST.to_owned());
-    tracing::info!(?region, radar = %radar_url, forecast = %forecast_url, "weather sources");
+    let refresh_hours: u64 = from_env(
+        forecast::REFRESH_ENV,
+        forecast::DEFAULT_REFRESH.as_secs() / 3600,
+    )?;
+    if !(1..=24).contains(&refresh_hours) {
+        return Err(format!("{}: 1 to 24 hours", forecast::REFRESH_ENV).into());
+    }
+    let refresh = Duration::from_secs(refresh_hours * 3600);
+    let daily_calls: u32 = from_env(budget::DAILY_CALLS_ENV, budget::DEFAULT_DAILY_CALLS)?;
+    let store = match std::env::var(store::DATA_DIR_ENV) {
+        Ok(dir) => Some(Store::try_new(std::path::Path::new(&dir))?),
+        Err(_) => None,
+    };
+    let spent = match &store {
+        Some(store) => store.load_calls().await,
+        None => Vec::new(),
+    };
+    tracing::info!(
+        ?region,
+        radar = %radar_url,
+        forecast = %forecast_url,
+        refresh_hours,
+        daily_calls,
+        on_disk = store.is_some(),
+        "weather sources"
+    );
 
     // Serve at once; the radar list is empty and forecasts answer 503 until the first fetch
-    let state = aret_weather::AppState::new(region);
+    let state = aret_weather::AppState::new(region, refresh);
     tokio::spawn(radar::run_updates(
         RadarSource::try_new(&radar_url)?,
         region,
         std::sync::Arc::clone(&state.radar),
+        store.clone(),
     ));
     tokio::spawn(forecast::run_updates(
         ForecastSource::try_new(&forecast_url)?,
         region,
         std::sync::Arc::clone(&state.forecast),
+        refresh,
+        Calls::new(CallBudget::new(daily_calls, &spent), store.clone()),
+        store,
     ));
 
     let app = server::base_router(&config).merge(aret_weather::router(state));

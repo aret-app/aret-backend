@@ -3,16 +3,21 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use aret_weather::forecast::ForecastSource;
+use aret_weather::budget::CallBudget;
+use aret_weather::forecast::{Calls, ForecastError, ForecastSource};
 use aret_weather::radar::{self, RadarSource};
 use aret_weather::region::Region;
+use aret_weather::store::Store;
 use aret_weather::{AppState, router};
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Query;
 use axum::http::{Request, StatusCode};
+use axum::response::IntoResponse;
 use axum::routing::get;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -68,6 +73,11 @@ async fn fake_forecast(Query(query): Query<HashMap<String, String>>) -> Json<Val
     })
 }
 
+/// A generous call ledger, in memory.
+fn calls() -> Calls {
+    Calls::new(CallBudget::new(10_000, &[]), None)
+}
+
 async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
     let response = app
         .clone()
@@ -90,7 +100,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let wmts = serve(Router::new().route("/wmts", get(fake_tile))).await;
     let meteo = serve(Router::new().route("/v1/forecast", get(fake_forecast))).await;
     let region = Region::default();
-    let state = AppState::new(region);
+    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
     let app = router(state.clone());
 
     // Before any fetch: no frames, and forecasts not ready
@@ -138,7 +148,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
     state
         .forecast
-        .set(source.grid(&region).await.expect("grid"));
+        .set(source.grid(&region, &mut calls()).await.expect("grid"));
     let (status, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     assert_eq!(status, StatusCode::OK);
     let forecast: Value = serde_json::from_slice(&body).expect("json");
@@ -190,4 +200,98 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
         .expect("request");
     let (status, _) = call(&app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn never_spends_more_than_the_daily_cap() {
+    // A fake Open-Meteo that counts the grid points it is asked for
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&asked);
+    let meteo = serve(Router::new().route(
+        "/v1/forecast",
+        get(move |query: Query<HashMap<String, String>>| {
+            let counter = Arc::clone(&counter);
+            async move {
+                counter.fetch_add(query.0["latitude"].split(',').count(), Ordering::SeqCst);
+                fake_forecast(query).await
+            }
+        }),
+    ))
+    .await;
+    let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
+    let region = Region::default();
+    let dir = std::env::temp_dir().join(format!(
+        "aret-weather-cap-{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    ));
+    let store = Store::try_new(&dir).expect("store");
+
+    // One grid (299 points) fits a cap of 400; a second doesn't, and nothing is sent for it
+    let mut calls = Calls::new(CallBudget::new(400, &[]), Some(store.clone()));
+    source.grid(&region, &mut calls).await.expect("first grid");
+    assert_eq!(asked.load(Ordering::SeqCst), 299);
+    let refused = source.grid(&region, &mut calls).await;
+    assert!(
+        matches!(
+            refused,
+            Err(ForecastError::OverBudget {
+                needed: 299,
+                used: 299,
+                limit: 400
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        299,
+        "nothing sent over the cap"
+    );
+
+    // A restart reads what was spent from disk: still refused
+    let spent = store.load_calls().await;
+    assert_eq!(spent.iter().map(|&(_, calls)| calls).sum::<u32>(), 299);
+    let mut after_restart = Calls::new(CallBudget::new(400, &spent), Some(store));
+    assert!(source.grid(&region, &mut after_restart).await.is_err());
+    assert_eq!(asked.load(Ordering::SeqCst), 299);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[tokio::test]
+async fn reports_open_meteo_asking_to_slow_down() {
+    let meteo = serve(Router::new().route(
+        "/v1/forecast",
+        get(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "120")],
+                "slow down",
+            )
+                .into_response()
+        }),
+    ))
+    .await;
+    let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
+    let mut calls = calls();
+    let error = source
+        .grid(&Region::default(), &mut calls)
+        .await
+        .expect_err("429");
+    assert!(
+        matches!(error, ForecastError::RateLimited(Some(wait)) if wait.as_secs() == 120),
+        "{error:?}"
+    );
+    // The first batch was counted although it failed, and the fetch stopped there
+    let now = OffsetDateTime::now_utc();
+    assert!(
+        calls
+            .room_at(9_900)
+            .is_some_and(|at| at <= OffsetDateTime::now_utc()),
+        "9,900 more still fit: only 100 were spent"
+    );
+    assert!(
+        calls
+            .room_at(9_901)
+            .is_some_and(|at| at > now + time::Duration::hours(23))
+    );
 }

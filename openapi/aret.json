@@ -1301,7 +1301,7 @@
           },
           "stale": {
             "type": "boolean",
-            "description": "True when the forecast is more than 6 hours old."
+            "description": "True when the forecast is older than two refresh intervals (6 hours by default)."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",
@@ -2192,7 +2192,7 @@
           },
           "stale": {
             "type": "boolean",
-            "description": "True when the forecast is more than 6 hours old."
+            "description": "True when the forecast is older than two refresh intervals (6 hours by default)."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",

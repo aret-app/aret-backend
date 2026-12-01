@@ -95,7 +95,7 @@ pub struct ForecastAnswer {
     /// When weather-svc fetched the forecast (RFC 3339).
     #[serde(with = "time::serde::rfc3339")]
     pub fetched_at: OffsetDateTime,
-    /// True when the forecast is more than 6 hours old.
+    /// True when the forecast is older than two refresh intervals (6 hours by default).
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
@@ -169,7 +169,7 @@ pub struct RouteRainAnswer {
     /// When weather-svc fetched the forecast (RFC 3339).
     #[serde(with = "time::serde::rfc3339")]
     pub fetched_at: OffsetDateTime,
-    /// True when the forecast is more than 6 hours old.
+    /// True when the forecast is older than two refresh intervals (6 hours by default).
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
