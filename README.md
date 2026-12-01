@@ -310,6 +310,17 @@ wrong, three safeguards keep Open-Meteo's calls down:
 - **Nothing is fetched twice:** a saved forecast younger than the refresh interval and saved radar frames are
   reused after a restart; at most one radar fetch per 5-minute step.
 
+**Demo mode** (`WEATHER_DEMO=1`) serves **made-up** weather for testing on a dry day, for the console and the
+app alike: two rain cells cross the region every two hours (a thunderstorm with a 30 mm/h core in the north,
+light rain in the south), and every afternoon rain arrives between 12:00 and 14:00 UTC (later further east),
+with thunderstorms in the northern half. It fetches and saves nothing, and every credit and radar product
+says **DEMO**: never in production.
+
+```bash
+WEATHER_DEMO=1 docker compose up -d weather   # demo on
+docker compose up -d weather                  # back to real data
+```
+
 Developer stacks (Compose) fetch the forecast every **12 h** with a cap of 1,500, so a few stacks behind one
 office address stay far from the free tier. Each running copy of the service fetches on its own: run **one**
 in production.
@@ -456,6 +467,7 @@ Rules (all tested end to end):
 | `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
 | `WEATHER_FORECAST_REFRESH_HOURS` | `3` | aret-weather: hours between Open-Meteo fetches, 1–24 (Compose: `12`) |
 | `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (Compose: `1500`) |
+| `WEATHER_DEMO` | unset | aret-weather: `1` serves made-up weather for testing (never in production) |
 | `WEATHER_REGION` / `RADAR_WMTS` / `OPEN_METEO_URL` | pilot box / Radar-DPC / Open-Meteo | aret-weather: area and sources |
 | `KRATOS_ADMIN_URL` | — (required by aret-identity) | Kratos admin API, e.g. `http://127.0.0.1:4434`; private network only |
 | `ARET_KRATOS_WEBHOOK_SECRET` | — (required by aret-identity) | Shared secret of the Kratos web hook, ≥ 32 characters (`KRATOS_WEBHOOK_SECRET` in `.env`) |

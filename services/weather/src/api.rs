@@ -40,12 +40,16 @@ pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
         .collect();
     Json(RadarAnswer {
         frames,
-        product: format!("SRI ({LAYER}): surface rainfall intensity, from radar and rain gauges"),
+        product: if state.demo {
+            "DEMO: made-up rain cells, not real weather".to_owned()
+        } else {
+            format!("SRI ({LAYER}): surface rainfall intensity, from radar and rain gauges")
+        },
         min_zoom: *radar::ZOOMS.start(),
         max_zoom: *radar::ZOOMS.end(),
         bounds: state.region.bounds(),
         stale: state.radar.is_stale(OffsetDateTime::now_utc()),
-        data: Credit::radar(),
+        data: radar_credit(&state),
     })
 }
 
@@ -130,7 +134,7 @@ pub async fn forecast(
         hours,
         fetched_at: grid.fetched_at,
         stale: state.forecast.is_stale(&grid, now),
-        data: Credit::forecast(),
+        data: forecast_credit(&state),
     }))
 }
 
@@ -193,8 +197,24 @@ pub async fn route_rain(
         beyond_forecast,
         fetched_at: grid.fetched_at,
         stale: state.forecast.is_stale(&grid, OffsetDateTime::now_utc()),
-        data: Credit::forecast(),
+        data: forecast_credit(&state),
     }))
+}
+
+fn radar_credit(state: &AppState) -> Credit {
+    if state.demo {
+        Credit::demo()
+    } else {
+        Credit::radar()
+    }
+}
+
+fn forecast_credit(state: &AppState) -> Credit {
+    if state.demo {
+        Credit::demo()
+    } else {
+        Credit::forecast()
+    }
 }
 
 fn grid(state: &AppState) -> Result<std::sync::Arc<Grid>, ApiError> {

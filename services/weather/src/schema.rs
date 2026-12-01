@@ -27,6 +27,15 @@ impl Credit {
         }
     }
 
+    /// Made-up weather (`WEATHER_DEMO`), for testing on a dry day.
+    pub fn demo() -> Self {
+        Self {
+            attribution: "DEMO: made-up weather, not real data".to_owned(),
+            license: "none".to_owned(),
+            url: "https://github.com/aret-app/aret-backend#weather-aret-weather".to_owned(),
+        }
+    }
+
     /// Open-Meteo forecasts.
     pub fn forecast() -> Self {
         Self {

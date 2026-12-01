@@ -251,6 +251,9 @@ services:
       WEATHER_FORECAST_REFRESH_HOURS: "12"
       # Hard cap over any 24 hours, checked before every call (default 4000)
       WEATHER_FORECAST_DAILY_CALLS: "1500"
+      # Made-up rain for testing on a dry day: `WEATHER_DEMO=1 docker compose up -d weather`.
+      # Fetches and saves nothing; every credit says DEMO. Back to real data: `docker compose up -d weather`
+      WEATHER_DEMO: ${WEATHER_DEMO:-}
     volumes:
       - weather-data:/data
     ports:
