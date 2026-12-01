@@ -186,19 +186,20 @@
       <ol id="plan-points" class="plan-points"></ol>
       <div class="plan-options">
         <label class="toggle"><input type="checkbox" id="plan-round"> Back to the start</label>
-        <label>Hardest allowed
+        <label>Difficulty
           <select id="plan-sac">
-            <option value="1">T1 hiking</option>
-            <option value="2">T2 mountain hiking</option>
-            <option value="3" selected>T3 demanding mountain hiking</option>
-            <option value="4">T4 alpine hiking</option>
-            <option value="5">T5 demanding alpine hiking</option>
-            <option value="6">T6 difficult alpine hiking</option>
+            <option value="" selected>Any difficulty</option>
+            <option value="1">Avoid harder than T1 (hiking)</option>
+            <option value="2">Avoid harder than T2 (mountain hiking)</option>
+            <option value="3">Avoid harder than T3 (demanding mountain hiking)</option>
+            <option value="4">Avoid harder than T4 (alpine hiking)</option>
+            <option value="5">Avoid harder than T5 (demanding alpine hiking)</option>
           </select></label>
       </div>
       <p id="plan-message" class="message" role="status"></p>
       <p class="hint">The first point is the start, the last the destination (with "Back to the start", where you
-        turn back). Paths harder than the chosen SAC grade are never used. Grades and paths from OpenStreetMap;
+        turn back). Any path may be used unless you choose to avoid harder ones; the result always shows
+        the hardest grade on the route. Grades and paths from OpenStreetMap;
         elevation TINITALY; times DIN 33466, no breaks.</p>
     </section>
 

@@ -1066,7 +1066,8 @@ function planBody() {
   return {
     points: planner.points.map((point) => point.position),
     round_trip: $("#plan-round").checked,
-    max_sac: Number($("#plan-sac").value),
+    // Empty: no limit (the default); otherwise the hardest SAC grade to allow
+    max_sac: $("#plan-sac").value ? Number($("#plan-sac").value) : undefined,
   };
 }
 

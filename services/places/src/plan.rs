@@ -3,9 +3,11 @@
 //! Valhalla (ADR-0006). The answer has the same detail as a tour ([`crate::api::track_card`]):
 //! elevation profile with positions, difficulty stretch by stretch, climbs, places passed, GPX.
 //!
-//! - **Difficulty:** OSM's `sac_scale` (T1 hiking … T6 difficult alpine hiking). The hiker sets the
-//!   hardest allowed (`max_sac`, default T3); Valhalla never routes over harder paths. Stretches
-//!   without a grade are labelled by what they are: `road`, `track` or `path`.
+//! - **Difficulty:** OSM's `sac_scale` (T1 hiking … T6 difficult alpine hiking). **No limit by
+//!   default**: like avoiding tolls in a car navigator, the hiker may set the hardest allowed
+//!   (`max_sac`) and Valhalla then never routes over harder paths. The answer always says the
+//!   hardest grade met (`difficulty`). Stretches without a grade are labelled by what they are:
+//!   `road`, `track` or `path`.
 //! - **Elevation:** TINITALY (10 m) from aret-maps' terrain tiles ([`crate::terrain`]), smoothed
 //!   over 30 m with a 3 m threshold like the catalogue, so a planned route and a tour over the same
 //!   trail climb the same metres. Walking time: DIN 33466.
@@ -36,8 +38,8 @@ use crate::tours::Graded;
 pub const ROUTING_ENV: &str = "ROUTING_URL";
 /// Most points (start, waypoints, destination) in one plan.
 pub const MAX_POINTS: usize = 12;
-/// Hardest grade allowed unless the hiker says otherwise: T3, demanding mountain hiking.
-pub const DEFAULT_MAX_SAC: u8 = 3;
+/// Hardest SAC grade there is: asking Valhalla for it means no limit.
+const NO_LIMIT_SAC: u8 = 6;
 /// A point must be this close to a path or road.
 const SNAP_M: u32 = 500;
 /// Elevation is read every this many metres along the route.
@@ -253,7 +255,7 @@ fn hardest(stretches: &[Graded]) -> Option<String> {
 
 /// Body of `POST /v1/plan` and `POST /v1/plan/gpx`.
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
-#[schema(example = json!({"points": [[10.342544, 44.052598], [10.324105, 44.034456]], "round_trip": true, "max_sac": 3}))]
+#[schema(example = json!({"points": [[10.342544, 44.052598], [10.324105, 44.034456]], "round_trip": true}))]
 pub struct PlanRequest {
     /// [longitude, latitude] of the start, the waypoints in order, and the destination (for a round
     /// trip, the last point is where you turn back).
@@ -262,7 +264,7 @@ pub struct PlanRequest {
     /// Come back to the start.
     #[serde(default)]
     pub round_trip: bool,
-    /// Hardest SAC grade allowed, 1–6 (default 3).
+    /// Hardest SAC grade allowed, 1–6; absent or `null`: no limit (any path may be used).
     pub max_sac: Option<u8>,
 }
 
@@ -287,8 +289,8 @@ pub async fn plan(
     terrain: &Terrain,
     request: &PlanRequest,
 ) -> Result<Planned, ApiError> {
-    let max_sac = request.max_sac.unwrap_or(DEFAULT_MAX_SAC);
-    if !(1..=6).contains(&max_sac) {
+    let max_sac = request.max_sac.unwrap_or(NO_LIMIT_SAC);
+    if !(1..=NO_LIMIT_SAC).contains(&max_sac) {
         return Err(ApiError::bad_request("max_sac must be 1–6 (SAC T1–T6)"));
     }
     if request.points.len() < 2 || request.points.len() > MAX_POINTS {
@@ -402,7 +404,7 @@ fn planned_route(
     PlannedRoute {
         points: request.points.clone(),
         round_trip: request.round_trip,
-        max_sac: request.max_sac.unwrap_or(DEFAULT_MAX_SAC),
+        max_sac: request.max_sac,
         length_m: planned.length_m.round(),
         ascent_m: planned.ascent_m.round(),
         descent_m: planned.descent_m.round(),
@@ -430,7 +432,8 @@ fn planned_route(
 /// same detail as a tour. 422 when a point is far from any path or nothing joins the points.
 #[utoipa::path(post, path = "/v1/plan", tag = "planning", request_body = PlanRequest,
     description = "Plans a route from the first point through the others to the last (or back to \
-        the start) over every path, track and road, never harder than `max_sac`.",
+        the start) over every path, track and road; with `max_sac`, never over harder paths (no \
+        limit by default).",
     responses(
         (status = 200, description = "The route with its detail card", body = PlanAnswer),
         (status = 400, description = "Bad points or max_sac", body = ProblemDetails, content_type = "application/problem+json"),

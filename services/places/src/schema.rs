@@ -428,8 +428,8 @@ pub struct PlannedRoute {
     pub points: Vec<Position>,
     /// Back to the start.
     pub round_trip: bool,
-    /// Hardest SAC grade allowed.
-    pub max_sac: u8,
+    /// Hardest SAC grade allowed, as asked; `null`: no limit.
+    pub max_sac: Option<u8>,
     /// Length in metres.
     pub length_m: f64,
     /// Climbing.
