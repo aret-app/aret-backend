@@ -12,6 +12,7 @@ publish.workspace = true
 aret-identity = { path = "../../services/identity" }
 aret-places = { path = "../../services/places" }
 aret-tracks = { path = "../../services/tracks" }
+aret-weather = { path = "../../services/weather" }
 utoipa.workspace = true
 
 [lints]

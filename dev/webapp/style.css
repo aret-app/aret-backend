@@ -196,3 +196,15 @@ a.button.ghost { color: var(--text); border: 1px solid var(--line); }
 .plan-options { display: flex; gap: 1.2rem; align-items: center; flex-wrap: wrap; margin-top: 0.6rem; }
 .tour-grades { margin: 0.2rem 0; color: var(--muted); }
 .tour-grades abbr { color: var(--text); text-decoration: underline dotted; cursor: help; }
+
+/* Rain radar animation and rain along the way (weather-svc) */
+.radar-bar { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.5rem; }
+.radar-bar[hidden] { display: none; }
+.radar-bar input[type="range"] { flex: 1; }
+.rain { margin: 0.8rem 0; }
+.rain .row { display: flex; gap: 0.8rem; align-items: end; flex-wrap: wrap; }
+.rain-strip { display: flex; gap: 2px; margin: 0.4rem 0; overflow-x: auto; }
+.rain-strip div { min-width: 34px; flex: 1; text-align: center; font-size: 0.72rem; padding: 3px 0;
+  border-radius: 3px; background: var(--rain, #eef3f7); color: #222; }
+.rain-strip div.storm { outline: 2px solid #7b1fa2; }
+.rain-strip div.none { background: repeating-linear-gradient(45deg, #eee, #eee 4px, #f8f8f8 4px, #f8f8f8 8px); color: #888; }

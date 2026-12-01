@@ -111,6 +111,7 @@ dependencies = [
  "aret-identity",
  "aret-places",
  "aret-tracks",
+ "aret-weather",
  "utoipa",
 ]
 
@@ -170,6 +171,24 @@ dependencies = [
  "tracing",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "aret-weather"
+version = "0.1.0"
+dependencies = [
+ "aret-common",
+ "axum",
+ "geo",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
 ]
 
 [[package]]

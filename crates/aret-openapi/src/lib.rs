@@ -1,6 +1,6 @@
 //! The merged OpenAPI 3.1 spec of the Aret API, as clients see it through the gateway
 //! (aret-backend#5, spec §6.3): each service's spec, generated from its handlers, under its gateway
-//! prefix (`/api/identity`, `/api/tracks`, `/api/places`).
+//! prefix (`/api/identity`, `/api/tracks`, `/api/places`, `/api/weather`).
 //!
 //! The spec is committed as `openapi/aret.json` and the iOS app generates its client from it
 //! (`swift-openapi-generator`). A test fails when the file and the code disagree; to update it:
@@ -15,7 +15,7 @@ use utoipa::openapi::{InfoBuilder, OpenApiBuilder, ServerBuilder};
 /// Where the committed spec lives, from the workspace root.
 pub const SPEC_PATH: &str = "openapi/aret.json";
 
-/// The whole API: the three services under their gateway prefixes.
+/// The whole API: the four services under their gateway prefixes.
 pub fn spec() -> utoipa::openapi::OpenApi {
     let base = OpenApiBuilder::new()
         .info(
@@ -37,6 +37,7 @@ pub fn spec() -> utoipa::openapi::OpenApi {
     base.nest("/api/identity", aret_identity::ApiDoc::openapi())
         .nest("/api/tracks", aret_tracks::ApiDoc::openapi())
         .nest("/api/places", aret_places::ApiDoc::openapi())
+        .nest("/api/weather", aret_weather::ApiDoc::openapi())
 }
 
 /// The spec as committed: pretty JSON with a final newline.
@@ -78,6 +79,10 @@ mod tests {
             "/api/places/v1/tours",
             "/api/places/v1/tours/detail",
             "/api/places/v1/tours/gpx",
+            "/api/weather/v1/radar",
+            "/api/weather/v1/radar/{frame}/{z}/{x}/{y}",
+            "/api/weather/v1/forecast",
+            "/api/weather/v1/route",
             "/api/places/v1/plan",
             "/api/places/v1/plan/gpx",
         ] {

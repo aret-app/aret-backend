@@ -26,6 +26,9 @@ Inside the stack, services are reached by their Compose name (`identity`, `place
 | aret-tracks | HTTP(s) | `http://tracks:8080/health` | service up |
 | aret-places | HTTP(s) | `http://places:8080/health` | service up |
 | aret-places search | HTTP(s) - Keyword | `http://places:8080/v1/places?q=pania%20della%20croce`, keyword `Pania della Croce` | the catalogue is loaded and search works (answers 503 until it is) |
+| aret-weather | HTTP(s) | `http://weather:8080/health` | service up |
+| Rain radar fresh | HTTP(s) - Json Query | `http://weather:8080/v1/radar`, interval 300 s; expression `stale`, expected value `false` | a radar frame in the last 15 minutes (Radar-DPC reachable) |
+| Forecast loaded | HTTP(s) | `http://weather:8080/v1/forecast?lat=44.1&lon=10.3`, interval 600 s | the Open-Meteo grid is loaded (503 until it is) |
 | Kratos | HTTP(s) | `http://kratos:4433/health/ready` | accounts and login ready |
 | Postgres | TCP Port | `postgres`, port `5432` | database accepts connections |
 | NATS JetStream | HTTP(s) | `http://nats:8222/healthz?js-enabled-only=true` | event bus with JetStream |

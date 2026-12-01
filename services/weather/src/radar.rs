@@ -1,0 +1,283 @@
+//! Rain radar: Radar-DPC, the Protezione Civile's national mosaic (CC BY-SA), product SRI (surface
+//! rainfall intensity, radar combined with rain gauges, every 5 minutes).
+//!
+//! Its public WMTS tile service serves only the latest picture, so weather-svc fetches the few
+//! tiles over the region every 5 minutes and keeps the last two hours itself: the app gets an
+//! animation, and the Protezione Civile sees one fetch per tile per 5 minutes however many hikers
+//! look (ADR-0018). Tiles are passed on unchanged.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::RwLock;
+use std::time::Duration;
+
+use axum::body::Bytes;
+use time::OffsetDateTime;
+
+use crate::region::{Region, TileId};
+
+/// Environment variable: the WMTS endpoint (KVP), for tests or a mirror.
+pub const RADAR_ENV: &str = "RADAR_WMTS";
+/// Radar-DPC's public WMTS endpoint (https://dpc-radar.readthedocs.io).
+pub const DEFAULT_RADAR: &str = "https://radar-geowebcache.protezionecivile.it/service/wmts";
+/// The layer fetched: surface rainfall intensity.
+pub const LAYER: &str = "radar:sri";
+/// Zooms fetched. The radar sees about 1 km, so zoom 8 (about 450 m per pixel here) already
+/// shows all it has; the map scales tiles up beyond it.
+pub const ZOOMS: std::ops::RangeInclusive<u8> = 5..=8;
+/// One frame every 5 minutes, as the radar.
+pub const STEP: Duration = Duration::from_secs(5 * 60);
+/// Two hours of frames.
+pub const FRAMES_KEPT: usize = 24;
+/// A frame older than this is shown as outdated.
+const STALE_AFTER: time::Duration = time::Duration::minutes(15);
+/// Attempts per tile before giving the frame up.
+const ATTEMPTS: u32 = 3;
+
+/// Fetching a radar tile failed.
+#[must_use]
+#[derive(Debug, thiserror::Error)]
+pub enum RadarError {
+    /// Network failure or an error status.
+    #[error("radar tile {zoom}/{x}/{y}: {reason}")]
+    Fetch {
+        /// Zoom.
+        zoom: u8,
+        /// Column.
+        x: u32,
+        /// Row.
+        y: u32,
+        /// What went wrong.
+        reason: String,
+    },
+}
+
+/// One radar picture of the region.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    /// When it was fetched, on the 5-minute step.
+    pub time: OffsetDateTime,
+    /// Every tile of [`ZOOMS`] over the region.
+    pub tiles: HashMap<TileId, Bytes>,
+}
+
+impl Frame {
+    /// The frame's id in tile URLs: `YYYYMMDDhhmm` (UTC).
+    pub fn id(&self) -> String {
+        frame_id(self.time)
+    }
+}
+
+/// `YYYYMMDDhhmm` in UTC.
+pub fn frame_id(time: OffsetDateTime) -> String {
+    let time = time.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}{:02}{:02}{:02}{:02}",
+        time.year(),
+        u8::from(time.month()),
+        time.day(),
+        time.hour(),
+        time.minute()
+    )
+}
+
+/// The frames of the last two hours, oldest first.
+#[derive(Debug, Default)]
+pub struct RadarCache {
+    frames: RwLock<VecDeque<Frame>>,
+}
+
+impl RadarCache {
+    /// Adds a frame, replacing one with the same time and dropping the oldest beyond
+    /// [`FRAMES_KEPT`].
+    pub fn push(&self, frame: Frame) {
+        let mut frames = self.frames.write().expect("radar lock poisoned");
+        frames.retain(|old| old.time != frame.time);
+        frames.push_back(frame);
+        frames.make_contiguous().sort_by_key(|f| f.time);
+        while frames.len() > FRAMES_KEPT {
+            frames.pop_front();
+        }
+    }
+
+    /// Times of the frames, oldest first.
+    pub fn times(&self) -> Vec<OffsetDateTime> {
+        let frames = self.frames.read().expect("radar lock poisoned");
+        frames.iter().map(|f| f.time).collect()
+    }
+
+    /// One tile of one frame: `None` when the frame is gone; `Some(None)` when the frame has no
+    /// such tile (outside the region or the zooms).
+    pub fn tile(&self, frame: &str, tile: TileId) -> Option<Option<Bytes>> {
+        let frames = self.frames.read().expect("radar lock poisoned");
+        let frame = frames.iter().find(|f| f.id() == frame)?;
+        Some(frame.tiles.get(&tile).cloned())
+    }
+
+    /// Whether the newest frame is outdated at `now` (or there is none).
+    pub fn is_stale(&self, now: OffsetDateTime) -> bool {
+        self.times()
+            .last()
+            .is_none_or(|&last| now - last > STALE_AFTER)
+    }
+}
+
+/// Downloads radar tiles from the WMTS service.
+#[derive(Debug, Clone)]
+pub struct RadarSource {
+    client: reqwest::Client,
+    endpoint: String,
+}
+
+impl RadarSource {
+    /// A source at `endpoint` (WMTS, key-value requests).
+    pub fn try_new(endpoint: &str) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            client: crate::http_client()?,
+            endpoint: endpoint.to_owned(),
+        })
+    }
+
+    /// One PNG tile of the latest picture.
+    pub async fn tile(&self, tile: TileId) -> Result<Bytes, RadarError> {
+        let TileId { zoom, x, y } = tile;
+        let fail = |reason: String| RadarError::Fetch { zoom, x, y, reason };
+        let url = format!(
+            "{}?service=WMTS&request=GetTile&version=1.0.0&layer={LAYER}&style=\
+             &tilematrixset=EPSG:900913&tilematrix=EPSG:900913:{zoom}&tilerow={y}&tilecol={x}\
+             &format=image/png",
+            self.endpoint
+        );
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| fail(e.to_string()))?;
+        if !response.status().is_success() {
+            return Err(fail(format!("HTTP {}", response.status())));
+        }
+        let bytes = response.bytes().await.map_err(|e| fail(e.to_string()))?;
+        if !bytes.starts_with(b"\x89PNG") {
+            return Err(fail("not a PNG".to_owned()));
+        }
+        Ok(bytes)
+    }
+
+    /// Every tile over `region`, as a frame at `time`; fails if any tile fails (no half frames).
+    pub async fn frame(&self, region: &Region, time: OffsetDateTime) -> Result<Frame, RadarError> {
+        let mut tiles = HashMap::new();
+        for zoom in ZOOMS {
+            for tile in region.tiles(zoom) {
+                tiles.insert(tile, self.tile_with_retries(tile).await?);
+            }
+        }
+        Ok(Frame { time, tiles })
+    }
+
+    async fn tile_with_retries(&self, tile: TileId) -> Result<Bytes, RadarError> {
+        let mut attempt = 1;
+        loop {
+            match self.tile(tile).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) if attempt >= ATTEMPTS => return Err(error),
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(5 * u64::from(attempt))).await;
+                    attempt += 1;
+                }
+            }
+        }
+    }
+}
+
+/// `time` rounded down to the 5-minute step.
+pub fn on_step(time: OffsetDateTime) -> OffsetDateTime {
+    let step = STEP.as_secs() as i64;
+    let seconds = time.unix_timestamp();
+    OffsetDateTime::from_unix_timestamp(seconds - seconds.rem_euclid(step))
+        .expect("a rounded-down valid time is valid")
+}
+
+/// Fetches a frame every 5 minutes, forever. A failed frame is logged and skipped; the API says
+/// `stale` once the newest frame is 15 minutes old.
+pub async fn run_updates(source: RadarSource, region: Region, cache: std::sync::Arc<RadarCache>) {
+    loop {
+        let now = OffsetDateTime::now_utc();
+        let time = on_step(now);
+        match source.frame(&region, time).await {
+            Ok(frame) => {
+                tracing::info!(frame = %frame.id(), tiles = frame.tiles.len(), "radar frame fetched");
+                cache.push(frame);
+            }
+            Err(error) => tracing::warn!(%error, "radar frame skipped"),
+        }
+        // Next step, a minute in: the radar publishes a few minutes after each step anyway
+        let next = time + STEP + Duration::from_secs(60);
+        let wait = (next - OffsetDateTime::now_utc()).max(time::Duration::seconds(30));
+        tokio::time::sleep(wait.unsigned_abs()).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use time::macros::datetime;
+
+    fn frame(time: OffsetDateTime) -> Frame {
+        Frame {
+            time,
+            tiles: HashMap::from([(
+                TileId {
+                    zoom: 8,
+                    x: 135,
+                    y: 92,
+                },
+                Bytes::from_static(b"\x89PNG"),
+            )]),
+        }
+    }
+
+    #[test]
+    fn rounds_to_the_step_and_names_frames() {
+        let time = on_step(datetime!(2026-12-01 13:24:59 UTC));
+        assert_eq!(time, datetime!(2026-12-01 13:20 UTC));
+        assert_eq!(frame_id(time), "202612011320");
+        assert_eq!(frame_id(datetime!(2026-12-01 14:20 +1)), "202612011320");
+    }
+
+    #[test]
+    fn keeps_two_hours_oldest_first() {
+        let cache = RadarCache::default();
+        let start = datetime!(2026-12-01 10:00 UTC);
+        for step in (0..30).rev() {
+            cache.push(frame(start + time::Duration::minutes(5 * step)));
+        }
+        cache.push(frame(start + time::Duration::minutes(5 * 29)));
+        let times = cache.times();
+        assert_eq!(times.len(), FRAMES_KEPT);
+        assert_eq!(times[0], start + time::Duration::minutes(5 * 6));
+        assert!(times.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let tile = TileId {
+            zoom: 8,
+            x: 135,
+            y: 92,
+        };
+        assert!(
+            cache
+                .tile("202612011225", tile)
+                .is_some_and(|t| t.is_some())
+        );
+        assert_eq!(
+            cache.tile("202612011000", tile),
+            None,
+            "dropped: older than 2 h"
+        );
+        assert_eq!(
+            cache.tile("202612011225", TileId { zoom: 9, ..tile }),
+            Some(None)
+        );
+        assert!(!cache.is_stale(datetime!(2026-12-01 12:30 UTC)));
+        assert!(cache.is_stale(datetime!(2026-12-01 12:46 UTC)));
+    }
+}

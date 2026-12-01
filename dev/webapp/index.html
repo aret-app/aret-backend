@@ -209,9 +209,16 @@
         <span class="toggles">
           <label class="toggle"><input type="checkbox" id="show-hillshade" checked> Relief</label>
           <label class="toggle"><input type="checkbox" id="show-routes" checked> Pre-built routes</label>
+          <label class="toggle"><input type="checkbox" id="show-radar"> Rain radar</label>
         </span>
       </div>
       <div id="map"></div>
+      <div id="radar-bar" class="radar-bar" hidden>
+        <button id="radar-play" class="ghost" type="button">▶ Play</button>
+        <input id="radar-time" type="range" min="0" max="0" value="0" aria-label="Radar frame">
+        <span id="radar-label" class="mono"></span>
+      </div>
+      <p id="radar-note" class="hint" hidden></p>
       <p class="legend" id="routes-legend">
         <span style="--c:#d7301f">Marked trails</span> from OpenStreetMap ·
         <span class="dashed">dashed</span> = incomplete (gaps not joined). Click a route for its details and difficulty.
@@ -231,6 +238,19 @@
         <figcaption class="hint">Elevation (TINITALY/INGV, CC BY 4.0), coloured by steepness: the absolute gradient
           over ~250 m. Move over the chart to see the spot on the map.</figcaption>
       </figure>
+      <div class="rain">
+        <h3>Rain along the way</h3>
+        <form id="rain-form" class="row">
+          <label>Start <input id="rain-start" type="datetime-local" required></label>
+          <label>Pace <input id="rain-pace" type="number" min="0.5" max="3" step="0.05" value="1"
+            title="Your time against the DIN times: 1.2 = 20 % slower. The app computes it from your own tracks."></label>
+          <button type="submit">Check</button>
+        </form>
+        <p id="rain-summary" class="tour-stats"></p>
+        <div id="rain-strip" class="rain-strip"></div>
+        <p class="hint">Forecast Open-Meteo (CC BY 4.0), hourly, at each point when you get there at your pace.
+          A chance of rain under 50 % is not a promise of dry weather: summer storms form within minutes.</p>
+      </div>
       <div class="tour-columns">
         <div>
           <h3>Climbs and descents</h3>

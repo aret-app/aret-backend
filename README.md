@@ -14,6 +14,7 @@ services/
   identity/      aret-identity  — adapter for Ory Kratos, user events (port 8081)
   places/        aret-places    — place and route search, OSM catalogue (port 8083)
   tracks/        aret-tracks    — recorded tracks, PostGIS          (port 8082)
+  weather/       aret-weather   — rain radar, rain along a route   (port 8084)
 ```
 
 ## Requirements
@@ -54,7 +55,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | Valkey (cache) | `valkey/valkey:9.0-alpine` | `:6379` |
 | RustFS (S3-compatible files; MinIO is discontinued) | `rustfs/rustfs:1.0.5` | S3 `:9000`, console http://127.0.0.1:9001/rustfs/console/ |
 | Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
-| aret-identity / aret-tracks / aret-places | built from this repo | `:8081` / `:8082` / `:8083` |
+| aret-identity / aret-tracks / aret-places / aret-weather | built from this repo | `:8081` / `:8082` / `:8083` / `:8084` |
 | Gateway + test web app (Caddy + rate limits) | built from [dev/gateway/Dockerfile](dev/gateway/Dockerfile) (`caddy:2.11` + `caddy-ratelimit`) | **http://127.0.0.1:8080** |
 | Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `ghcr.io/valhalla/valhalla-scripted:3.9.3` | `:8002` |
 | Uptime Kuma (status of every service; monitors in [dev/uptime-kuma](dev/uptime-kuma/README.md)) | `louislam/uptime-kuma:2.5.12-slim-rootless` | **http://127.0.0.1:3001** |
@@ -292,9 +293,41 @@ for the pilot region.
 The test console's **Plan your own route** card adds points from the place search or by clicking the map
 ("Pick on the map"), reorders and removes them, and shows the route with the tour detail card.
 
+## Weather (aret-weather)
+Rain radar and rain along a route for the region (ADR-0018, #26, #27). Like the maps, the data is **fetched on
+a schedule for the whole region** and served from our copy, so no hiker's request or position reaches a
+third party (ADR-0017). No database: everything is in memory, and after a restart the radar animation
+refills over two hours.
+
+| Source | What | How often | Licence and credit |
+|---|---|---|---|
+| [Radar-DPC](https://dpc-radar.readthedocs.io) (Protezione Civile), public WMTS, layer `radar:sri` | Rain radar: surface rainfall intensity, radar + rain gauges, ~1 km | 12 tiles (zoom 5–8 over the region) every 5 min; 2 h kept | CC BY-SA, "Radar-DPC, Dipartimento della Protezione Civile" |
+| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | ~300 grid points (0.1°) every 3 h: ~2,400 calls a day, free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
+
+| Endpoint | What |
+|---|---|
+| `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), credit |
+| `GET /v1/radar/{frame}/{z}/{x}/{y}` | One PNG tile, as published by Radar-DPC; never changes, cached 2 h. 204 outside the region |
+| `GET /v1/forecast?lat=&lon=` | Hourly rain for 48 h at the nearest grid point; 404 outside the region, 503 until the first fetch |
+| `POST /v1/route` | `{points: [[lon, lat, ele?]…], start, pace, walking_min?, length_m?}` → every 500 m: distance, arrival, rain, chance, storm; plus `rain_likely_from` (chance ≥ 50 %) and `storm_risk_from` |
+
+- **Arrival times** share out the route's DIN 33466 walking time (the time on the cards) by each stretch's
+  effort, times the hiker's **pace** (1.2 = 20 % slower). The phone computes the pace from the hiker's own
+  tracks, so they never leave it. Send the tour or plan card's profile samples as points (`[lon, lat, ele]`)
+  with its `duration_min` and `length_m` as `walking_min` and `length_m`, so times and distances agree with the card
+  (straight lines between 50 m samples cut the corners of switchbacks).
+- **Numbers only, never a promise of dry weather:** no field says "dry". An absent `rain_likely_from` doesn't
+  mean it won't rain: summer storms form within minutes. The forecast is hourly because the models behind it
+  are; finer steps would only be interpolation.
+- The radar frames carry the time weather-svc fetched them (on the 5-minute step); the radar itself runs a few
+  minutes behind. Radar-DPC's WMTS only serves the latest picture, which is why we keep the history.
+
+The test console's **Rain radar** toggle animates the last two hours over the map; the tour and planner cards
+show **Rain along the way** for a start time and pace.
+
 ## API contract (OpenAPI)
 [`openapi/aret.json`](openapi/aret.json) is the whole API as clients see it through the gateway (OpenAPI 3.1):
-identity, tracks and places under `/api/identity`, `/api/tracks` and `/api/places`, with every answer's
+identity, tracks, places and weather under `/api/identity`, `/api/tracks`, `/api/places` and `/api/weather`, with every answer's
 fields, the errors (problem+json) and which calls need the bearer token. It is **generated from the code**
 (`utoipa` annotations on the handlers, typed answers in `services/places/src/schema.rs`), and a test fails when
 the file and the code disagree. After changing an endpoint:
@@ -315,6 +348,7 @@ header and a problem+json body. Limits per client IP, over a sliding minute
 |---|---|
 | Account forms: login, registration, recovery, verification, settings (`POST /kratos/self-service/*`) | 10 / minute |
 | Route planning (`/api/places/v1/plan*`) | 60 / minute |
+| Radar tiles (`/api/weather/v1/radar/*`; an animation loads many at once) | 1,200 / minute |
 | Any other API call (`/api/*`, `/kratos/*`) | 300 / minute |
 
 The test page's own files aren't limited, and services calling each other inside the stack (Kratos web hooks,

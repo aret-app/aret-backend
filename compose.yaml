@@ -229,6 +229,25 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  weather:   # aret-backend#26/#27: rain radar and rain along a route (ADR-0018); no database
+    build:
+      context: .
+      args:
+        SERVICE: aret-weather
+        PROFILE: docker-dev
+    image: aret-weather:dev
+    pull_policy: build
+    environment:
+      RUST_LOG: info
+      # Defaults: the maps' pilot region, Radar-DPC's public WMTS, Open-Meteo's public API.
+      # Fetched on a schedule for the whole region, never per request (ADR-0017).
+      # WEATHER_REGION: "9.29,43.38,11.38,44.45"
+      # RADAR_WMTS: https://radar-geowebcache.protezionecivile.it/service/wmts
+      # OPEN_METEO_URL: https://api.open-meteo.com
+    ports:
+      - "127.0.0.1:8084:8080"
+    restart: unless-stopped
+
   routing:   # Valhalla (ADR-0006): routes over every path, track and road, for "plan your own route"
     image: ghcr.io/valhalla/valhalla-scripted:3.9.3   # MIT; amd64 + arm64
     profiles: ["routing"]   # needs the extract: run aret-maps/scripts/build-routing.sh first
@@ -273,7 +292,7 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------- test web app
-  gateway:   # http://127.0.0.1:8080 — test web app + /kratos, /api/identity, /api/tracks, /api/places
+  gateway:   # http://127.0.0.1:8080 — test web app + /kratos, /api/identity, /api/tracks, /api/places, /api/weather
     build:
       context: dev/gateway   # Caddy + the rate-limit module (dev/gateway/Dockerfile)
     image: aret-gateway:dev
@@ -291,6 +310,8 @@ services:
       tracks:
         condition: service_started
       places:
+        condition: service_started
+      weather:
         condition: service_started
     restart: unless-stopped
 

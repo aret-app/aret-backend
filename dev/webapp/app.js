@@ -1,6 +1,7 @@
 // Aret test console: service status, Kratos accounts (browser flows) and API calls.
 import {
-  TOUR_COLORS, clearTours, markTourPoint, onPlanClick, showHillshade, showPlan, showRoutes, showTours, showTrack, showWaypoints,
+  TOUR_COLORS, clearTours, markTourPoint, onPlanClick, setRadarFrames, showHillshade, showPlan, showRadarFrame, showRoutes,
+  showTours, showTrack, showWaypoints,
 } from "./map.js";
 
 // Everything goes through the gateway (dev/gateway/Caddyfile):
@@ -69,6 +70,7 @@ const SERVICES = [
   { name: "Kratos (accounts)", url: `${KRATOS}/health/ready` },
   { name: "aret-identity", url: `${GATEWAY}/api/identity/health` },
   { name: "aret-tracks", url: `${GATEWAY}/api/tracks/health` },
+  { name: "aret-weather", url: `${GATEWAY}/api/weather/health` },
 ];
 
 async function refreshStatus() {
@@ -800,6 +802,8 @@ function showTourDetail(tour) {
     }),
   );
   showWaypoints(tour.waypoints);
+  rainRoute = { samples: tour.profile.samples, minutes: tour.duration_min, metres: tour.length_m };
+  resetRain();
   elevationChart.draw(tour.profile.samples, tour.waypoints, tour.difficulties);
   renderLegend();
   renderGrades(tour.difficulties);
@@ -1161,4 +1165,120 @@ $("#plan-clear").addEventListener("click", () => {
   planChanged();
   $("#tour-detail").hidden = true;
   showWaypoints([]);
+});
+
+// ---------------------------------------------------------------- weather (weather-svc)
+
+const WEATHER = `${GATEWAY}/api/weather`;
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+let radarFrames = [];
+let radarTimer = null;
+
+function stopRadar() {
+  clearInterval(radarTimer);
+  radarTimer = null;
+  $("#radar-play").textContent = "▶ Play";
+}
+
+function radarAt(index) {
+  showRadarFrame(index);
+  $("#radar-time").value = String(index);
+  const frame = radarFrames[index];
+  $("#radar-label").textContent = frame ? `${clock(frame.time)} (${index + 1}/${radarFrames.length})` : "no frames yet";
+}
+
+$("#show-radar").addEventListener("change", async (event) => {
+  stopRadar();
+  const on = event.currentTarget.checked;
+  $("#radar-bar").hidden = !on;
+  $("#radar-note").hidden = !on;
+  if (!on) {
+    radarFrames = [];
+    return setRadarFrames(null);
+  }
+  const result = await call("GET", `${WEATHER}/v1/radar`);
+  if (!result.ok) {
+    $("#radar-note").textContent = `Radar unavailable (HTTP ${result.status}).`;
+    return;
+  }
+  radarFrames = result.data.frames;
+  $("#radar-time").max = String(Math.max(radarFrames.length - 1, 0));
+  $("#radar-note").textContent =
+    `${result.data.product}. ${radarFrames.length} frame${radarFrames.length === 1 ? "" : "s"}, one every 5 minutes, times when Aret fetched them ` +
+    `(the radar runs a few minutes behind).${result.data.stale ? " OUTDATED: no frame in the last 15 minutes." : ""}`;
+  await setRadarFrames(result.data, WEATHER);
+  radarAt(radarFrames.length - 1);
+});
+
+$("#radar-time").addEventListener("input", (event) => {
+  stopRadar();
+  radarAt(Number(event.currentTarget.value));
+});
+
+$("#radar-play").addEventListener("click", () => {
+  if (radarTimer) return stopRadar();
+  if (radarFrames.length < 2) return;
+  $("#radar-play").textContent = "⏸ Pause";
+  let index = Number($("#radar-time").value);
+  radarTimer = setInterval(() => {
+    index = (index + 1) % radarFrames.length;
+    radarAt(index);
+  }, 400);
+});
+
+// Rain along the way: the shown tour or planned route, from a start time at the hiker's pace
+let rainRoute = null; // { samples: profile [distance_m, ele, lon, lat], minutes and metres: the card's }
+
+function resetRain() {
+  const next = new Date();
+  next.setMinutes(0, 0, 0);
+  next.setHours(next.getHours() + 1);
+  const local = new Date(next.getTime() - next.getTimezoneOffset() * 60000);
+  $("#rain-start").value = local.toISOString().slice(0, 16);
+  $("#rain-summary").textContent = "";
+  $("#rain-strip").replaceChildren();
+}
+
+$("#rain-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!rainRoute) return;
+  const body = {
+    points: rainRoute.samples.map(([, ele, lon, lat]) => [lon, lat, ele]),
+    walking_min: rainRoute.minutes,
+    length_m: rainRoute.metres,
+    start: new Date($("#rain-start").value).toISOString(),
+    pace: Number($("#rain-pace").value),
+  };
+  const result = await call("POST", `${WEATHER}/v1/route`, body);
+  if (!result.ok) {
+    $("#rain-summary").textContent = result.data?.detail ?? `Forecast unavailable (HTTP ${result.status}).`;
+    $("#rain-strip").replaceChildren();
+    return;
+  }
+  const rain = result.data;
+  const at = (moment) => `km ${(moment.distance_m / 1000).toFixed(1)}, ${clock(moment.arrival)}`;
+  $("#rain-summary").textContent = [
+    `⏱ ${hoursMinutes(rain.duration_min)} at this pace`,
+    rain.rain_likely_from ? `chance of rain ≥ 50 % from ${at(rain.rain_likely_from)}` : "chance of rain < 50 % all the way",
+    rain.storm_risk_from ? `thunderstorm forecast from ${at(rain.storm_risk_from)}` : null,
+    rain.beyond_forecast ? "the end is past the forecast" : null,
+    `forecast fetched ${clock(rain.fetched_at)}${rain.stale ? " (OUTDATED)" : ""}`,
+  ].filter(Boolean).join(" · ");
+  $("#rain-strip").replaceChildren(
+    ...rain.samples.map((sample) => {
+      const cell = document.createElement("div");
+      const chance = sample.probability_pct;
+      if (chance == null) cell.className = "none";
+      else cell.style.setProperty("--rain", `hsl(210 80% ${96 - chance * 0.45}%)`);
+      if (sample.storm) cell.classList.add("storm");
+      cell.innerHTML = `${(sample.distance_m / 1000).toFixed(1)}<br>${chance == null ? "–" : `${Math.round(chance)}%`}`;
+      cell.title =
+        `km ${(sample.distance_m / 1000).toFixed(1)}, arrival ${clock(sample.arrival)}: ` +
+        (chance == null ? "no forecast" : `${sample.precipitation_mm} mm in the hour, chance ${chance} %`) +
+        (sample.storm ? ", thunderstorm" : "");
+      cell.addEventListener("mouseenter", () => elevationChart.cursorAt(sample.distance_m));
+      cell.addEventListener("mouseleave", () => elevationChart.cursorAt(null));
+      return cell;
+    }),
+  );
 });
