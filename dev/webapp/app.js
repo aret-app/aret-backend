@@ -729,7 +729,7 @@ async function selectTour(index) {
 
 // ---------------------------------------------------------------- tour detail card
 
-const WAYPOINT_ICONS = { peak: "▲", pass: "⩘", hut: "⌂", water: "💧", settlement: "●" };
+const WAYPOINT_ICONS = { peak: "▲", pass: "⩘", hut: "⌂", settlement: "●" };
 const km = (metres) => `${(metres / 1000).toFixed(1)} km`;
 
 function showTourDetail(tour) {
@@ -785,7 +785,33 @@ function showTourDetail(tour) {
   );
   showWaypoints(tour.waypoints);
   elevationChart.draw(tour.profile.samples, tour.waypoints, tour.difficulties);
-  renderLegend(tour);
+  renderLegend();
+  renderGrades(tour.difficulties);
+}
+
+// The official names of the grades, shown when hovering a code
+const GRADE_NAMES = {
+  T: "CAI T, turistico", E: "CAI E, escursionistico", EE: "CAI EE, per escursionisti esperti",
+  EEA: "CAI EEA, per escursionisti esperti con attrezzatura",
+  T1: "SAC T1, hiking", T2: "SAC T2, mountain hiking", T3: "SAC T3, demanding mountain hiking",
+  T4: "SAC T4, alpine hiking", T5: "SAC T5, demanding alpine hiking", T6: "SAC T6, difficult alpine hiking",
+  path: "path without a grade in OpenStreetMap", track: "track (forest or farm road)", road: "road",
+  unknown: "difficulty not recorded in OpenStreetMap",
+};
+const GRADE_ORDER = Object.keys(GRADE_NAMES);
+
+// Overview: how far is walked at each difficulty, easiest first, as text
+function renderGrades(difficulties) {
+  const walked = new Map();
+  for (const g of difficulties) {
+    const grade = g.difficulty.startsWith("EEA") ? "EEA" : g.difficulty;
+    walked.set(grade, (walked.get(grade) ?? 0) + g.to_m - g.from_m);
+  }
+  const order = (grade) => (GRADE_ORDER.includes(grade) ? GRADE_ORDER.indexOf(grade) : GRADE_ORDER.length);
+  const parts = [...walked.entries()]
+    .sort(([a], [b]) => order(a) - order(b))
+    .map(([grade, metres]) => `<abbr title="${escapeHtml(GRADE_NAMES[grade] ?? grade)}">${escapeHtml(grade)}</abbr> ${km(metres)}`);
+  $("#tour-grades").innerHTML = parts.length ? `Difficulty along the way: ${parts.join(" · ")}` : "";
 }
 
 // Steepness classes of the elevation chart: absolute gradient, green (flat) to purple (very steep)
@@ -799,8 +825,8 @@ const STEEPNESS = [
 ];
 const steepnessClass = (percent) => STEEPNESS.find((c) => percent < c.below);
 
-// Legend: how far is walked at each steepness, then each difficulty (the strip under the chart)
-function renderLegend(tour) {
+// Legend: how far is walked at each steepness
+function renderLegend() {
   const steep = new Map();
   for (const [from, to, percent] of elevationChart.gradients()) {
     const c = steepnessClass(percent);
@@ -809,29 +835,9 @@ function renderLegend(tour) {
   const steepness = STEEPNESS.filter((c) => steep.has(c))
     .map((c) => `<span style="--c:${c.color}">${c.label} ${km(steep.get(c))}</span>`)
     .join("");
-  const walked = {};
-  for (const g of tour.difficulties) walked[g.difficulty] = (walked[g.difficulty] ?? 0) + g.to_m - g.from_m;
-  const difficulty = Object.keys(GRADE_COLORS)
-    .filter((grade) => walked[grade] != null || (grade === "EEA" && Object.keys(walked).some((g) => g.startsWith("EEA"))))
-    .map((grade) => {
-      const metres = grade === "EEA"
-        ? Object.entries(walked).filter(([g]) => g.startsWith("EEA")).reduce((sum, [, m]) => sum + m, 0)
-        : walked[grade];
-      return `<span style="--c:${GRADE_COLORS[grade]}">${grade} ${km(metres)}</span>`;
-    })
-    .join("");
-  $("#elevation-legend").innerHTML = `<strong>Steepness</strong> ${steepness}<br><strong>Difficulty</strong> (strip under the chart) ${difficulty}`;
+  $("#elevation-legend").innerHTML = steepness;
 }
 
-// Elevation chart colours: a ramp from easy (green) to hard (purple), for the CAI grades of tours and
-// the SAC grades (T1–T6) of planned routes; grey = not recorded in OSM, blue-grey roads, brown tracks.
-// The map keeps each tour in its own colour.
-const GRADE_COLORS = {
-  T: "#2e9d4b", E: "#d4b106", EE: "#e8590c", EEA: "#8e44ad",
-  T1: "#2e9d4b", T2: "#8cb82b", T3: "#d4b106", T4: "#e8590c", T5: "#c92a2a", T6: "#8e44ad",
-  road: "#6b8299", track: "#a5876a", path: "#8a8a8a", unknown: "#8a8a8a",
-};
-const gradeColor = (grade) => GRADE_COLORS[grade?.startsWith("EEA") ? "EEA" : grade] ?? GRADE_COLORS.unknown;
 
 /**
  * The elevation profile as SVG: distance across, elevation up. Moving over it shows a cursor with
@@ -840,7 +846,7 @@ const gradeColor = (grade) => GRADE_COLORS[grade?.startsWith("EEA") ? "EEA" : gr
 const elevationChart = (() => {
   const svg = $("#elevation-chart");
   const NS = "http://www.w3.org/2000/svg";
-  const PAD = { left: 48, right: 12, top: 12, bottom: 32 };
+  const PAD = { left: 48, right: 12, top: 12, bottom: 24 };
   let samples = [];
   let stretches = [];
   let scale = null;
@@ -860,7 +866,6 @@ const elevationChart = (() => {
   };
 
   let drawn = null; // what draw() was given, to redraw at a new width
-  let colorBy = "steepness";
   // The grade at distance `d`
   const gradeAt = (d) => (stretches.find((g) => d >= g.from_m && d <= g.to_m) ?? stretches.at(-1))?.difficulty ?? "unknown";
   // Absolute gradient (%) of the step from sample i to i + 1, measured over ~250 m around it: steady
@@ -897,11 +902,8 @@ const elevationChart = (() => {
     for (let d = 0; d <= length; d += xStep) {
       element("text", { x: x(d), y: height - 6, "text-anchor": "middle" }).textContent = `${d / 1000} km`;
     }
-    // Runs of 50 m steps in the same class, the curve and its fill in the class's colour:
-    // by steepness, or by difficulty when the hiker switches the chart to it
-    const classOf = colorBy === "difficulty"
-      ? (i) => gradeColor(gradeAt((samples[i][0] + samples[i + 1][0]) / 2))
-      : (i) => steepnessClass(gradientAt(i)).color;
+    // Runs of 50 m steps in the same steepness class, the curve and its fill in the class's colour
+    const classOf = (i) => steepnessClass(gradientAt(i)).color;
     const runs = [];
     for (let i = 0; i + 1 < samples.length; i++) {
       const color = classOf(i);
@@ -916,12 +918,8 @@ const elevationChart = (() => {
       element("path", { d: line, fill: "none", stroke: color, "stroke-width": 2.5, "stroke-linejoin": "round", "stroke-linecap": "round" });
     }
     element("line", { class: "axis", x1: PAD.left, x2: width - PAD.right, y1: y(low), y2: y(low) });
-    // Difficulty as a thin strip under the axis, so it's never lost
-    for (const g of stretches) {
-      element("rect", { x: x(g.from_m), y: y(low) + 2, width: Math.max(0.5, x(g.to_m) - x(g.from_m)), height: 5, fill: gradeColor(g.difficulty) });
-    }
     for (const w of waypoints) {
-      element("line", { class: "waypoint-tick", x1: x(w.distance_m), x2: x(w.distance_m), y1: y(low) - 6, y2: y(low) });
+      element("line", { class: "waypoint-tick", x1: x(w.distance_m), x2: x(w.distance_m), y1: y(low), y2: y(low) + 5 });
     }
     layer = element("g", {});
     element("rect", { x: 0, y: 0, width, height, fill: "transparent" });
@@ -975,13 +973,7 @@ const elevationChart = (() => {
     last = setTimeout(() => drawn && draw(...drawn), 200);
   });
 
-  /** Colours the curve by "steepness" or "difficulty" and redraws. */
-  function setColorBy(mode) {
-    colorBy = mode;
-    if (drawn) draw(...drawn);
-  }
-
-  return { draw, cursorAt, highlight, setColorBy, gradients: () => samples.slice(0, -1).map((s, i) => [s[0], samples[i + 1][0], gradientAt(i)]) };
+  return { draw, cursorAt, highlight, gradients: () => samples.slice(0, -1).map((s, i) => [s[0], samples[i + 1][0], gradientAt(i)]) };
 })();
 
 $("#tours-clear").addEventListener("click", () => {
@@ -1153,7 +1145,3 @@ $("#plan-clear").addEventListener("click", () => {
   $("#tour-detail").hidden = true;
   showWaypoints([]);
 });
-
-document.querySelectorAll('input[name="chart-color"]').forEach((radio) =>
-  radio.addEventListener("change", (event) => elevationChart.setColorBy(event.currentTarget.value)),
-);
