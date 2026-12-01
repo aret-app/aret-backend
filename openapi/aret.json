@@ -128,7 +128,7 @@
           "planning"
         ],
         "summary": "`POST /v1/plan`: a route through the given points over every path, track and road, with the\nsame detail as a tour. 422 when a point is far from any path or nothing joins the points.",
-        "description": "Plans a route from the first point through the others to the last (or back to the start) over every path, track and road, never harder than `max_sac`.",
+        "description": "Plans a route from the first point through the others to the last (or back to the start) over every path, track and road; with `max_sac`, never over harder paths (no limit by default).",
         "operationId": "plan_route",
         "requestBody": {
           "content": {
@@ -1370,12 +1370,11 @@
               "null"
             ],
             "format": "int32",
-            "description": "Hardest SAC grade allowed, 1–6 (default 3).",
+            "description": "Hardest SAC grade allowed, 1–6; absent or `null`: no limit (any path may be used).",
             "minimum": 0
           }
         },
         "example": {
-          "max_sac": 3,
           "points": [
             [
               10.342544,
@@ -1400,7 +1399,6 @@
             "required": [
               "points",
               "round_trip",
-              "max_sac",
               "length_m",
               "ascent_m",
               "descent_m",
@@ -1424,9 +1422,12 @@
                 "description": "Back to the start."
               },
               "max_sac": {
-                "type": "integer",
+                "type": [
+                  "integer",
+                  "null"
+                ],
                 "format": "int32",
-                "description": "Hardest SAC grade allowed.",
+                "description": "Hardest SAC grade allowed, as asked; `null`: no limit.",
                 "minimum": 0
               },
               "length_m": {

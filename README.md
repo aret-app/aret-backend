@@ -257,12 +257,14 @@ download), and Clear brings the map back. `GET /v1/routes?near=` (the whole netw
 around a place) stays for the later "design your own route" mode.
 
 ### Plan your own route
-`POST /v1/plan` with `{"points": [[lon, lat], …], "round_trip": false, "max_sac": 3}`: a route from the
+`POST /v1/plan` with `{"points": [[lon, lat], …], "round_trip": false}` (optionally `"max_sac": 3`): a route from the
 first point through the others to the last, over **every path, track and road** (Valhalla, ADR-0006), or back
 to the start with `round_trip`. `POST /v1/plan/gpx` gives the same route as GPX.
 
-- **Difficulty:** OSM's `sac_scale`. `max_sac` (1–6, default 3: T3 demanding mountain hiking) is the hardest
-  allowed; Valhalla never routes over harder paths. Stretches without a grade are `road`, `track` or `path`.
+- **Difficulty:** OSM's `sac_scale`. **No limit by default**, like tolls in a car navigator: the hiker may
+  set `max_sac` (1–5) to avoid harder paths, and Valhalla then never uses them. The answer always gives the
+  hardest grade met (`difficulty`), so a T5 stretch never goes unnoticed. Stretches without a grade are
+  `road`, `track` or `path`.
 - **Answer:** length, climb, DIN 33466 time, the hardest grade, the line, and **the same detail as a tour**:
   profile every 50 m with positions, difficulty stretch by stretch, climbs, highest/lowest, places passed.
 - **Elevation:** TINITALY from aret-maps' terrain tiles (`TERRAIN_TILES`), smoothed like the catalogue, so a
