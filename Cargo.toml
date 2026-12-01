@@ -86,6 +86,12 @@ missing_docs = "warn"    # doc comments on public APIs
 all = { level = "warn", priority = -1 }   # includes ptr_arg, borrowed_box, wrong_self_convention, …
 unwrap_used = "warn"                      # prefer patterns or `expect("reason")`; allowed in tests
 
+# Local builds and tests: keep only line tables, so backtraces still show file and line but
+# `target/` stays a fraction of the size (full debug info filled 25 GB). Debugger variable
+# inspection needs full info: `CARGO_PROFILE_DEV_DEBUG=true cargo build`.
+[profile.dev]
+debug = "line-tables-only"
+
 # Small, fast release binaries
 [profile.release]
 lto = "thin"
