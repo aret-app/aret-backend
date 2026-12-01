@@ -3,16 +3,19 @@
 //! - `user.created` (aret-backend#12): [`webhook`] receives Kratos's after-registration call,
 //!   [`kratos`] runs a catch-up loop that finds any the web hook missed, [`users`] records each
 //!   account once and queues its event in the outbox
-//! - account deletion (aret-backend#13): [`account`] serves `DELETE /v1/account`, queues
-//!   `user.deleted` and removes the identity from Kratos; [`users`] tracks the services'
-//!   `purge.completed` confirmations
+//! - account deletion (aret-backend#13, ADR-0020): [`account`] serves `DELETE /v1/account`,
+//!   which disables the account and schedules its erasure 30 days later; the catch-up loop
+//!   erases it then (`user.deleted`, Kratos removal); [`admin`] has the support commands
+//!   (restore, erase now); [`users`] tracks the services' `purge.completed` confirmations
 //! - the outbox relay (`aret_events::outbox`) publishes the events to NATS JetStream
 //!
 //! [`db`]: pool and migrations (schema `identity`).
 
 pub mod account;
+pub mod admin;
 pub mod db;
 pub mod kratos;
+pub mod usernames;
 pub mod users;
 pub mod webhook;
 
@@ -81,6 +84,14 @@ pub struct ApiDoc;
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/internal/kratos/registration", post(webhook::registration))
+        .route(
+            "/internal/kratos/username/check",
+            post(webhook::username_check),
+        )
+        .route(
+            "/internal/kratos/username/changed",
+            post(webhook::username_changed),
+        )
         .route("/v1/account", delete(account::delete_account))
         .with_state(state)
 }

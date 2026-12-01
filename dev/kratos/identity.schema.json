@@ -2,7 +2,7 @@
   "$id": "urn:aret:identity:default:v1",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Aret account",
-  "description": "Data minimisation (GDPR): an account holds only a verified email address.",
+  "description": "Data minimisation (GDPR): an account holds only a verified email address and a public username.",
   "type": "object",
   "properties": {
     "traits": {
@@ -15,15 +15,41 @@
           "maxLength": 320,
           "ory.sh/kratos": {
             "credentials": {
-              "password": { "identifier": true },
-              "code": { "identifier": true, "via": "email" }
+              "password": {
+                "identifier": true
+              },
+              "code": {
+                "identifier": true,
+                "via": "email"
+              }
             },
-            "verification": { "via": "email" },
-            "recovery": { "via": "email" }
+            "verification": {
+              "via": "email"
+            },
+            "recovery": {
+              "via": "email"
+            }
+          }
+        },
+        "username": {
+          "type": "string",
+          "title": "Username",
+          "description": "Public name for future interactions. The rules (3–30 lowercase letters, digits, dots and underscores; reserved words; 30-day limits) are checked by identity-svc's web hook, which explains a refusal (ADR-0021).",
+          "minLength": 1,
+          "maxLength": 64,
+          "ory.sh/kratos": {
+            "credentials": {
+              "password": {
+                "identifier": true
+              }
+            }
           }
         }
       },
-      "required": ["email"],
+      "required": [
+        "email",
+        "username"
+      ],
       "additionalProperties": false
     }
   }

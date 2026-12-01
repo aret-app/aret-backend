@@ -42,13 +42,19 @@
           <button class="tab" data-tab="recover" role="tab">Forgot password?</button>
         </div>
         <form id="register-form" class="tab-panel">
-          <label>Email <input name="email" type="email" required autocomplete="username"></label>
+          <label>Email <input name="email" type="email" required autocomplete="email"></label>
+          <label>Username <input name="username" type="text" required minlength="3" maxlength="30"
+              pattern="[a-z0-9]([a-z0-9._]*[a-z0-9])?" autocomplete="username" autocapitalize="none" spellcheck="false"
+              title="3 to 30 lowercase letters, digits, dots or underscores"></label>
+          <p class="hint">Your public name, also for logging in. Lowercase letters, digits, dots and underscores;
+            you can change it once every 30 days.</p>
           <label>Password <input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
           <p class="hint">Kratos rejects passwords found in known data breaches. Use a fresh one.</p>
           <button type="submit">Create account</button>
         </form>
         <form id="login-form" class="tab-panel" hidden>
-          <label>Email <input name="identifier" type="email" required autocomplete="username"></label>
+          <label>Email or username <input name="identifier" type="text" required autocomplete="username"
+              autocapitalize="none" spellcheck="false"></label>
           <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
           <button type="submit">Log in</button>
         </form>
@@ -75,6 +81,7 @@
 
       <div id="signed-in" hidden>
         <dl class="session">
+          <dt>Username</dt><dd id="session-username"></dd>
           <dt>Email</dt><dd id="session-email"></dd>
           <dt>Verified</dt><dd id="session-verified"></dd>
           <dt>Identity id</dt><dd id="session-id" class="mono"></dd>

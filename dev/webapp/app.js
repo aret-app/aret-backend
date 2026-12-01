@@ -137,6 +137,7 @@ async function refreshSession() {
   const identity = result.data.identity;
   const address = identity.verifiable_addresses?.[0];
   $("#session-email").textContent = identity.traits?.email ?? "—";
+  $("#session-username").textContent = identity.traits?.username ?? "— (none yet)";
   $("#session-verified").textContent = address?.verified ? "yes ✓" : "not yet";
   $("#session-id").textContent = identity.id;
   $("#session-expires").textContent = new Date(result.data.expires_at).toLocaleString();
@@ -156,6 +157,11 @@ for (const tab of document.querySelectorAll(".tab")) {
   });
 }
 
+// Usernames are lowercase: fold as the person types, so the field's own check passes
+$("#register-form").username.addEventListener("input", (event) => {
+  event.currentTarget.value = event.currentTarget.value.toLowerCase();
+});
+
 $("#register-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -167,7 +173,8 @@ $("#register-form").addEventListener("submit", (event) => {
     const result = await call("POST", `${KRATOS}/self-service/registration?flow=${start.data.id}`, {
       method: "password",
       csrf_token: csrfToken(start.data),
-      traits: { email: fields.get("email") },
+      // Usernames are lowercase (ADR-0021): fold what was typed rather than refuse it
+      traits: { email: fields.get("email"), username: String(fields.get("username")).trim().toLowerCase() },
       password: fields.get("password"),
     });
     if (!result.ok) return showMessage(kratosMessages(result.data), "bad");
@@ -193,7 +200,7 @@ $("#login-form").addEventListener("submit", (event) => {
     const result = await call("POST", `${KRATOS}/self-service/login?flow=${start.data.id}`, {
       method: "password",
       csrf_token: csrfToken(start.data),
-      identifier: fields.get("identifier"),
+      identifier: String(fields.get("identifier")).trim().toLowerCase(), // email or username
       password: fields.get("password"),
     });
     if (!result.ok) return showMessage(kratosMessages(result.data), "bad");
@@ -401,12 +408,21 @@ async function finishDeletion(deletion) {
   }
   verificationFlowId = null;
   setJwt(null);
-  showMessage("Account deleted. Your tracks are being removed from every service.", "ok");
+  // The account is disabled now and erased with all its data after 30 days (ADR-0020)
+  const date = deletion.data?.erase_after ? new Date(deletion.data.erase_after).toLocaleDateString() : null;
+  showMessage(
+    date
+      ? `Account deleted: you're signed out and can't sign in any more. It will be erased with all your tracks on ${date}; until then, write to support to restore it.`
+      : "Account deleted: it has already been erased.",
+    "ok",
+  );
   await refreshSession();
 }
 
 $("#delete-account").addEventListener("click", async () => {
-  const sure = confirm("Delete your Aret account and all your tracks? This can't be undone.");
+  const sure = confirm(
+    "Delete your Aret account and all your tracks? You're signed out at once; everything is erased after 30 days, and only support can restore it before then.",
+  );
   if (!sure) return;
   await finishDeletion(await requestDeletion());
 });
