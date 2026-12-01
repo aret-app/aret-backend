@@ -24,6 +24,7 @@ pub mod store;
 use std::sync::Arc;
 
 use aret_auth::JwtVerifier;
+use aret_common::openapi::BearerAuth;
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, FromRef};
 use axum::routing::{get, post};
@@ -52,6 +53,16 @@ impl FromRef<AppState> for Arc<JwtVerifier> {
         Arc::clone(&state.verifier)
     }
 }
+
+/// The tracks API as OpenAPI 3.1, generated from the handlers (spec §6.3).
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    info(title = "aret-tracks", description = "Recorded tracks. Every call needs a Kratos session JWT."),
+    paths(routes::create_track, routes::import_gpx, routes::list_tracks, routes::get_track, routes::export_gpx),
+    components(schemas(aret_common::error::ProblemDetails)),
+    modifiers(&BearerAuth),
+)]
+pub struct ApiDoc;
 
 /// The tracks API routes, ready to merge into the service's base router.
 pub fn router(state: AppState) -> Router {

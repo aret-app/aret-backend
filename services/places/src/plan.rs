@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aret_common::error::ApiError;
+use aret_common::error::{ApiError, ProblemDetails};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -28,6 +28,7 @@ use sqlx::PgPool;
 use crate::api::TourCache;
 use crate::detail::Track;
 use crate::network::distance;
+use crate::schema::{LineString, PlanAnswer, PlannedRoute};
 use crate::terrain::Terrain;
 use crate::tours::Graded;
 
@@ -251,10 +252,12 @@ fn hardest(stretches: &[Graded]) -> Option<String> {
 }
 
 /// Body of `POST /v1/plan` and `POST /v1/plan/gpx`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[schema(example = json!({"points": [[10.342544, 44.052598], [10.324105, 44.034456]], "round_trip": true, "max_sac": 3}))]
 pub struct PlanRequest {
     /// [longitude, latitude] of the start, the waypoints in order, and the destination (for a round
     /// trip, the last point is where you turn back).
+    #[schema(value_type = Vec<Vec<f64>>)]
     pub points: Vec<[f64; 2]>,
     /// Come back to the start.
     #[serde(default)]
@@ -390,58 +393,77 @@ pub async fn plan(
 }
 
 /// The JSON answer for a planned route.
-fn planned_json(
+fn planned_route(
     planned: &Planned,
     request: &PlanRequest,
     landmarks: &crate::detail::Landmarks,
-) -> Value {
+) -> PlannedRoute {
     let round_6 = |v: f64| (v * 1e6).round() / 1e6;
-    let mut route = json!({
-        "points": request.points,
-        "round_trip": request.round_trip,
-        "max_sac": request.max_sac.unwrap_or(DEFAULT_MAX_SAC),
-        "length_m": planned.length_m.round(),
-        "ascent_m": planned.ascent_m.round(),
-        "descent_m": planned.descent_m.round(),
-        "duration_min": crate::tours::walking_minutes(planned.length_m, planned.ascent_m, planned.descent_m),
-        "difficulty": hardest(&planned.track.grades),
-        "shared_back_pct": planned.shared_back.map(|s| (s * 100.0).round()),
-        "geometry": {
-            "type": "LineString",
-            "coordinates": planned.track.line.iter().map(|&(x, y)| [round_6(x), round_6(y)]).collect::<Vec<_>>(),
+    PlannedRoute {
+        points: request.points.clone(),
+        round_trip: request.round_trip,
+        max_sac: request.max_sac.unwrap_or(DEFAULT_MAX_SAC),
+        length_m: planned.length_m.round(),
+        ascent_m: planned.ascent_m.round(),
+        descent_m: planned.descent_m.round(),
+        duration_min: crate::tours::walking_minutes(
+            planned.length_m,
+            planned.ascent_m,
+            planned.descent_m,
+        ),
+        difficulty: hardest(&planned.track.grades),
+        shared_back_pct: planned.shared_back.map(|s| (s * 100.0).round()),
+        geometry: LineString {
+            kind: "LineString".to_owned(),
+            coordinates: planned
+                .track
+                .line
+                .iter()
+                .map(|&(x, y)| [round_6(x), round_6(y)])
+                .collect(),
         },
-    });
-    if let (Value::Object(route), Value::Object(details)) = (
-        &mut route,
-        crate::api::track_card(&planned.track, landmarks),
-    ) {
-        route.extend(details);
+        card: crate::api::track_card(&planned.track, landmarks),
     }
-    route
 }
 
 /// `POST /v1/plan`: a route through the given points over every path, track and road, with the
 /// same detail as a tour. 422 when a point is far from any path or nothing joins the points.
+#[utoipa::path(post, path = "/v1/plan", tag = "planning", request_body = PlanRequest,
+    description = "Plans a route from the first point through the others to the last (or back to \
+        the start) over every path, track and road, never harder than `max_sac`.",
+    responses(
+        (status = 200, description = "The route with its detail card", body = PlanAnswer),
+        (status = 400, description = "Bad points or max_sac", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "A point is far from any path, or nothing joins the points within the grade", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Too many plans from this address (gateway)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Route planning unavailable", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn plan_route(
     State(pool): State<PgPool>,
     State(cache): State<Arc<TourCache>>,
     State(routing): State<Option<Arc<Routing>>>,
     State(terrain): State<Arc<Terrain>>,
     Json(request): Json<PlanRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<PlanAnswer>, ApiError> {
     let routing = routing.ok_or_else(not_configured)?;
     let mut data = crate::api::data_info(&pool).await?;
-    data["elevation"] =
-        Value::from("TINITALY/INGV, CC BY 4.0 (https://doi.org/10.13127/tinitaly/1.1)");
+    data.elevation =
+        Some("TINITALY/INGV, CC BY 4.0 (https://doi.org/10.13127/tinitaly/1.1)".to_owned());
     let index = cache.get(&pool).await?;
     let planned = plan(&routing, &terrain, &request).await?;
-    Ok(Json(json!({
-        "route": planned_json(&planned, &request, &index.landmarks),
-        "data": data,
-    })))
+    Ok(Json(PlanAnswer {
+        route: planned_route(&planned, &request, &index.landmarks),
+        data,
+    }))
 }
 
 /// `POST /v1/plan/gpx`: the same route as a GPX 1.1 download.
+#[utoipa::path(post, path = "/v1/plan/gpx", tag = "planning", request_body = PlanRequest,
+    responses(
+        (status = 200, description = "GPX 1.1 file (attachment)", body = String, content_type = "application/gpx+xml"),
+        (status = 422, description = "A point is far from any path, or nothing joins the points within the grade", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Route planning unavailable", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn plan_gpx(
     State(pool): State<PgPool>,
     State(cache): State<Arc<TourCache>>,

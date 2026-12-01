@@ -1,0 +1,18 @@
+[package]
+name = "aret-openapi"
+description = "The merged OpenAPI spec of all Aret services (openapi/aret.json), as the iOS client sees them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aret-identity = { path = "../../services/identity" }
+aret-places = { path = "../../services/places" }
+aret-tracks = { path = "../../services/tracks" }
+utoipa.workspace = true
+
+[lints]
+workspace = true

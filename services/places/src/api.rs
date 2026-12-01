@@ -10,16 +10,24 @@
 //! - `GET /v1/tours/detail?to=&from=`: one tour's detail card, numbers and data only ([`crate::detail`])
 //! - `GET /v1/tours/gpx?to=&from=`: one tour as GPX 1.1
 
-use aret_common::error::ApiError;
+use aret_common::error::{ApiError, ProblemDetails};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::IntoResponse;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgPool;
 use time::OffsetDateTime;
+use utoipa::IntoParams;
+
+use crate::schema::{
+    DataInfo, GradedStretch, MultiLineString, NearPlace, NearbyRoute, PlaceHit, PlacePassed,
+    PlacesAnswer, PointOnTrack, Profile, Relation, RouteDetail, RouteDetailAnswer, RouteSummary,
+    RoutesNearAnswer, Slope, StartKind, TargetPlace, TourDetail, TourDetailAnswer, TourShape,
+    TourStart, TourSummary, ToursAnswer, TrackCard,
+};
 
 /// A route counts as reaching a place within this distance.
 pub const REACH_M: f64 = 200.0;
@@ -31,7 +39,7 @@ const ATTRIBUTION: &str = "© OpenStreetMap contributors";
 const LICENSE: &str = "ODbL-1.0";
 
 /// Credit, licence and data dates for a response; 503 before the first catalogue is loaded.
-pub(crate) async fn data_info(pool: &PgPool) -> Result<Value, ApiError> {
+pub(crate) async fn data_info(pool: &PgPool) -> Result<DataInfo, ApiError> {
     let row: Option<(OffsetDateTime, Option<OffsetDateTime>)> =
         sqlx::query_as("SELECT built_at, osm_data_at FROM catalogue")
             .fetch_optional(pool)
@@ -47,12 +55,13 @@ pub(crate) async fn data_info(pool: &PgPool) -> Result<Value, ApiError> {
         at.format(&time::format_description::well_known::Rfc3339)
             .ok()
     };
-    Ok(json!({
-        "attribution": ATTRIBUTION,
-        "license": LICENSE,
-        "catalogue_built_at": rfc3339(built_at),
-        "osm_data_at": osm_data_at.and_then(rfc3339),
-    }))
+    Ok(DataInfo {
+        attribution: ATTRIBUTION.to_owned(),
+        license: LICENSE.to_owned(),
+        catalogue_built_at: rfc3339(built_at),
+        osm_data_at: osm_data_at.and_then(rfc3339),
+        elevation: None,
+    })
 }
 
 fn database_error(error: sqlx::Error) -> ApiError {
@@ -73,7 +82,8 @@ type PlaceRow = (
 );
 
 /// Query of `GET /v1/places`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct PlaceQuery {
     /// What the user typed.
     pub q: String,
@@ -82,10 +92,18 @@ pub struct PlaceQuery {
 }
 
 /// `GET /v1/places?q=`.
+#[utoipa::path(get, path = "/v1/places", tag = "places", params(PlaceQuery),
+    description = "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; \
+        peaks, passes and huts before villages. No water points.",
+    responses(
+        (status = 200, description = "Best matches first", body = PlacesAnswer),
+        (status = 400, description = "q must be 2 to 100 characters", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn search_places(
     State(pool): State<PgPool>,
     Query(query): Query<PlaceQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<PlacesAnswer>, ApiError> {
     let text = query.q.trim();
     if !(2..=100).contains(&text.chars().count()) {
         return Err(ApiError::bad_request("q must be 2 to 100 characters"));
@@ -117,25 +135,26 @@ pub async fn search_places(
     .await
     .map_err(database_error)?;
 
-    let places: Vec<Value> = rows
+    let places: Vec<PlaceHit> = rows
         .into_iter()
-        .map(|(id, kind, place_type, name, ele, lon, lat, score)| {
-            json!({
-                "id": id,
-                "kind": kind,
-                "type": place_type,
-                "name": name,
-                "ele": ele,
-                "position": [lon, lat],
-                "score": (score * 1000.0).round() / 1000.0,
-            })
-        })
+        .map(
+            |(id, kind, place_type, name, ele, lon, lat, score)| PlaceHit {
+                id,
+                kind,
+                place_type,
+                name,
+                ele,
+                position: [lon, lat],
+                score: (score * 1000.0).round() / 1000.0,
+            },
+        )
         .collect();
-    Ok(Json(json!({ "places": places, "data": data })))
+    Ok(Json(PlacesAnswer { places, data }))
 }
 
 /// Query of `GET /v1/routes`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct NearQuery {
     /// A place id from `/v1/places`, e.g. `node/3140315349`.
     pub near: Option<String>,
@@ -154,33 +173,42 @@ const SUMMARY_COLUMNS: &str = "osm_id, name, ref, network, cai, difficulty, leng
      ST_Y(ST_StartPoint(ST_GeometryN(geom, 1))) AS start_lat";
 
 /// A route's summary from a row selected with [`SUMMARY_COLUMNS`].
-fn summary(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+fn summary(row: &sqlx::postgres::PgRow) -> Result<RouteSummary, sqlx::Error> {
     use sqlx::Row;
 
-    Ok(json!({
-        "osm_id": row.try_get::<i64, _>("osm_id")?,
-        "name": row.try_get::<Option<String>, _>("name")?,
-        "ref": row.try_get::<Option<String>, _>("ref")?,
-        "network": row.try_get::<Option<String>, _>("network")?,
-        "cai": row.try_get::<bool, _>("cai")?,
-        "difficulty": row.try_get::<String, _>("difficulty")?,
-        "length_m": row.try_get::<f64, _>("length_m")?,
-        "complete": row.try_get::<bool, _>("complete")?,
-        "ascent_m": row.try_get::<Option<f64>, _>("ascent_m")?,
-        "descent_m": row.try_get::<Option<f64>, _>("descent_m")?,
-        "ele_max": row.try_get::<Option<f64>, _>("ele_max")?,
-        "ele_start": row.try_get::<Option<f64>, _>("ele_start")?,
-        "duration_min": row.try_get::<Option<i32>, _>("duration_min")?,
-        "duration_reverse_min": row.try_get::<Option<i32>, _>("duration_reverse_min")?,
-        "start": [row.try_get::<f64, _>("start_lon")?, row.try_get::<f64, _>("start_lat")?],
-    }))
+    Ok(RouteSummary {
+        osm_id: row.try_get("osm_id")?,
+        name: row.try_get("name")?,
+        reference: row.try_get("ref")?,
+        network: row.try_get("network")?,
+        cai: row.try_get("cai")?,
+        difficulty: row.try_get("difficulty")?,
+        length_m: row.try_get("length_m")?,
+        complete: row.try_get("complete")?,
+        ascent_m: row.try_get("ascent_m")?,
+        descent_m: row.try_get("descent_m")?,
+        ele_max: row.try_get("ele_max")?,
+        ele_start: row.try_get("ele_start")?,
+        duration_min: row.try_get("duration_min")?,
+        duration_reverse_min: row.try_get("duration_reverse_min")?,
+        start: [row.try_get("start_lon")?, row.try_get("start_lat")?],
+    })
 }
 
 /// `GET /v1/routes?near=` or `?lat=&lon=`.
+#[utoipa::path(get, path = "/v1/routes", tag = "routes", params(NearQuery),
+    description = "Pre-built routes around a place or position: those reaching it (within 200 m) \
+        first, then those nearby.",
+    responses(
+        (status = 200, description = "Routes reaching the place first", body = RoutesNearAnswer),
+        (status = 400, description = "Give near= or lat= and lon=", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "No such place", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn routes_near(
     State(pool): State<PgPool>,
     Query(query): Query<NearQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<RoutesNearAnswer>, ApiError> {
     use sqlx::Row;
 
     let data = data_info(&pool).await?;
@@ -202,13 +230,26 @@ pub async fn routes_near(
             };
             (
                 (lon, lat),
-                json!({ "id": id, "name": name, "kind": kind, "position": [lon, lat] }),
+                NearPlace {
+                    id: Some(id.clone()),
+                    name,
+                    kind: Some(kind),
+                    position: [lon, lat],
+                },
             )
         }
         (None, Some(lat), Some(lon))
             if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) =>
         {
-            ((lon, lat), json!({ "position": [lon, lat] }))
+            (
+                (lon, lat),
+                NearPlace {
+                    id: None,
+                    name: None,
+                    kind: None,
+                    position: [lon, lat],
+                },
+            )
         }
         _ => {
             return Err(ApiError::bad_request(
@@ -237,27 +278,38 @@ pub async fn routes_near(
         .iter()
         .map(|row| {
             let distance: f64 = row.try_get("distance_m")?;
-            let mut route = summary(row)?;
-            route["relation"] = json!(if distance <= REACH_M {
-                "reaches"
-            } else {
-                "nearby"
-            });
-            route["distance_m"] = json!(distance.round());
-            Ok(route)
+            Ok(NearbyRoute {
+                summary: summary(row)?,
+                relation: if distance <= REACH_M {
+                    Relation::Reaches
+                } else {
+                    Relation::Nearby
+                },
+                distance_m: distance.round(),
+            })
         })
-        .collect::<Result<Vec<Value>, sqlx::Error>>()
+        .collect::<Result<Vec<NearbyRoute>, sqlx::Error>>()
         .map_err(database_error)?;
-    Ok(Json(
-        json!({ "place": place, "radius_m": radius, "routes": routes, "data": data }),
-    ))
+    Ok(Json(RoutesNearAnswer {
+        place,
+        radius_m: radius,
+        routes,
+        data,
+    }))
 }
 
 /// `GET /v1/routes/{osm_id}`: summary, all fields, geometry (GeoJSON) and elevation profiles.
+#[utoipa::path(get, path = "/v1/routes/{osm_id}", tag = "routes",
+    params(("osm_id" = i64, Path, description = "OpenStreetMap relation id")),
+    responses(
+        (status = 200, description = "The route", body = RouteDetailAnswer),
+        (status = 404, description = "No such route", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn route_detail(
     State(pool): State<PgPool>,
     Path(osm_id): Path<i64>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<RouteDetailAnswer>, ApiError> {
     use sqlx::Row;
 
     let data = data_info(&pool).await?;
@@ -273,34 +325,42 @@ pub async fn route_detail(
     .map_err(database_error)?
     .ok_or_else(|| ApiError::not_found("no such route"))?;
 
-    let mut route = summary(&row).map_err(database_error)?;
-    let extra = |row: &sqlx::postgres::PgRow| -> Result<Value, sqlx::Error> {
-        Ok(json!({
-            "operator": row.try_get::<Option<String>, _>("operator")?,
-            "difficulty_source": row.try_get::<Option<String>, _>("difficulty_source")?,
-            "from": row.try_get::<Option<String>, _>("from_name")?,
-            "to": row.try_get::<Option<String>, _>("to_name")?,
-            "osmc_symbol": row.try_get::<Option<String>, _>("osmc_symbol")?,
-            "pieces": row.try_get::<i32, _>("pieces")?,
-            "missing_ways": row.try_get::<i32, _>("missing_ways")?,
-            "has_sub_routes": row.try_get::<bool, _>("has_sub_routes")?,
-            "ele_min": row.try_get::<Option<f64>, _>("ele_min")?,
-            "ele_end": row.try_get::<Option<f64>, _>("ele_end")?,
-            "profiles": row.try_get::<Option<Value>, _>("profiles")?,
-            "geometry": row.try_get::<Value, _>("geometry")?,
-            "osm_url": format!("https://www.openstreetmap.org/relation/{osm_id}"),
-        }))
+    let detail = |row: &sqlx::postgres::PgRow| -> Result<RouteDetail, sqlx::Error> {
+        // Stored as JSON in the database: decode into the documented shapes
+        let decode = |error: serde_json::Error| sqlx::Error::Decode(Box::new(error));
+        let geometry: Value = row.try_get("geometry")?;
+        let profiles: Option<Value> = row.try_get("profiles")?;
+        Ok(RouteDetail {
+            summary: summary(row)?,
+            operator: row.try_get("operator")?,
+            difficulty_source: row.try_get("difficulty_source")?,
+            from: row.try_get("from_name")?,
+            to: row.try_get("to_name")?,
+            osmc_symbol: row.try_get("osmc_symbol")?,
+            pieces: row.try_get("pieces")?,
+            missing_ways: row.try_get("missing_ways")?,
+            has_sub_routes: row.try_get("has_sub_routes")?,
+            ele_min: row.try_get("ele_min")?,
+            ele_end: row.try_get("ele_end")?,
+            profiles: profiles
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(decode)?,
+            geometry: serde_json::from_value(geometry).map_err(decode)?,
+            osm_url: format!("https://www.openstreetmap.org/relation/{osm_id}"),
+        })
     };
-    let Value::Object(fields) = extra(&row).map_err(database_error)? else {
-        return Err(ApiError::internal());
-    };
-    if let Value::Object(target) = &mut route {
-        target.extend(fields);
-    }
-    Ok(Json(json!({ "route": route, "data": data })))
+    let route = detail(&row).map_err(database_error)?;
+    Ok(Json(RouteDetailAnswer { route, data }))
 }
 
 /// `GET /v1/routes/{osm_id}/gpx`: one track, one segment per line (a route with gaps keeps them).
+#[utoipa::path(get, path = "/v1/routes/{osm_id}/gpx", tag = "routes",
+    params(("osm_id" = i64, Path, description = "OpenStreetMap relation id")),
+    responses(
+        (status = 200, description = "GPX 1.1 file (attachment)", body = String, content_type = "application/gpx+xml"),
+        (status = 404, description = "No such route", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn route_gpx(
     State(pool): State<PgPool>,
     Path(osm_id): Path<i64>,
@@ -382,7 +442,8 @@ fn gpx_bytes(title: &str, osm_id: i64, geometry: &Value) -> Result<Vec<u8>, Stri
 }
 
 /// Query of `GET /v1/tours`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ToursQuery {
     /// The place to reach, e.g. `node/3140315349`.
     pub to: String,
@@ -392,7 +453,8 @@ pub struct ToursQuery {
 
 /// Query of `GET /v1/tours/detail` and `GET /v1/tours/gpx`: one tour, named by its place and start
 /// (the `to` and `start.id` of a tour in the list).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct TourQuery {
     /// The place to reach, e.g. `node/3140315349`.
     pub to: String,
@@ -402,11 +464,11 @@ pub struct TourQuery {
 
 /// The tours to a place, with what the answers share.
 struct FoundTours {
-    place: Value,
+    place: TargetPlace,
     place_name: String,
     index: std::sync::Arc<TourIndex>,
     tours: Vec<crate::tours::Tour>,
-    data: Value,
+    data: DataInfo,
 }
 
 /// At most this many tours to a place.
@@ -431,8 +493,14 @@ async fn find_tours(
     let index = cache.get(pool).await?;
     let tours = crate::tours::tours(&index.network, &index.starts, (lon, lat), REACH_M, limit);
     Ok(FoundTours {
-        place: json!({ "id": to, "name": name, "kind": kind, "ele": ele, "position": [lon, lat] }),
-        place_name: name.unwrap_or_else(|| "the place".to_owned()),
+        place_name: name.clone().unwrap_or_else(|| "the place".to_owned()),
+        place: TargetPlace {
+            id: to.to_owned(),
+            name,
+            kind,
+            ele,
+            position: [lon, lat],
+        },
         index,
         tours,
         data,
@@ -440,7 +508,7 @@ async fn find_tours(
 }
 
 /// A tour's summary, as listed by `GET /v1/tours`.
-fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> Value {
+fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> TourSummary {
     use crate::tours::{AccessKind, Shape};
 
     let mut lines = vec![rounded(&tour.up.line)];
@@ -456,49 +524,66 @@ fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> 
         }
         None => tour.up.via.iter().rev().cloned().collect(),
     };
-    json!({
-        "id": format!("{place_id}~{}", tour.start.id),
-        "shape": match tour.shape { Shape::OutAndBack => "out_and_back", Shape::Loop => "loop" },
-        "title": format!("{place_name} from {}", tour.start.name),
-        "start": {
-            "id": tour.start.id,
-            "name": tour.start.name,
-            "kind": match tour.start.kind { AccessKind::CarPark => "car_park", AccessKind::Village => "village" },
-            "position": [tour.start.position.0, tour.start.position.1],
-            "ele": tour.up.start_ele.round(),
+    TourSummary {
+        id: format!("{place_id}~{}", tour.start.id),
+        shape: match tour.shape {
+            Shape::OutAndBack => TourShape::OutAndBack,
+            Shape::Loop => TourShape::Loop,
         },
-        "via_up": tour.up.via,
-        "via_down": via_down,
-        "route_ids": route_ids,
-        "length_m": tour.length_m.round(),
-        "ascent_m": tour.ascent_m.round(),
-        "descent_m": tour.descent_m.round(),
-        "duration_min": tour.duration_min,
-        "difficulty": tour.difficulty,
-        "ele_max": tour.max_ele.round(),
-        "geometry": { "type": "MultiLineString", "coordinates": lines },
-    })
+        title: format!("{place_name} from {}", tour.start.name),
+        start: TourStart {
+            id: tour.start.id.clone(),
+            name: tour.start.name.clone(),
+            kind: match tour.start.kind {
+                AccessKind::CarPark => StartKind::CarPark,
+                AccessKind::Village => StartKind::Village,
+            },
+            position: [tour.start.position.0, tour.start.position.1],
+            ele: tour.up.start_ele.round(),
+        },
+        via_up: tour.up.via.clone(),
+        via_down,
+        route_ids,
+        length_m: tour.length_m.round(),
+        ascent_m: tour.ascent_m.round(),
+        descent_m: tour.descent_m.round(),
+        duration_min: tour.duration_min,
+        difficulty: tour.difficulty.clone(),
+        ele_max: tour.max_ele.round(),
+        geometry: MultiLineString {
+            kind: "MultiLineString".to_owned(),
+            coordinates: lines,
+        },
+    }
 }
 
 /// `GET /v1/tours?to=`: round trips from a car park or village to the place and back, through the
 /// network of marked trails, with totals ([`crate::tours`]).
+#[utoipa::path(get, path = "/v1/tours", tag = "tours", params(ToursQuery),
+    description = "Ready-to-walk round trips to a place from car parks and villages, over marked \
+        trails joined only where they really meet; quickest first.",
+    responses(
+        (status = 200, description = "Quickest first; empty when no start reaches the place", body = ToursAnswer),
+        (status = 404, description = "No such place", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn tours_to(
     State(pool): State<PgPool>,
     State(cache): State<std::sync::Arc<TourCache>>,
     Query(query): Query<ToursQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ToursAnswer>, ApiError> {
     let limit = query.limit.unwrap_or(6).clamp(1, MAX_TOURS);
     let found = find_tours(&pool, &cache, &query.to, limit).await?;
-    let tours: Vec<Value> = found
+    let tours: Vec<TourSummary> = found
         .tours
         .iter()
         .map(|tour| tour_summary(tour, &query.to, &found.place_name))
         .collect();
-    Ok(Json(json!({
-        "place": found.place,
-        "tours": tours,
-        "data": found.data,
-    })))
+    Ok(Json(ToursAnswer {
+        place: found.place,
+        tours,
+        data: found.data,
+    }))
 }
 
 /// The tour from `from` to `to`, or 404.
@@ -520,25 +605,29 @@ async fn find_tour(
 
 /// `GET /v1/tours/detail?to=&from=`: everything a tour's detail card shows, only numbers and data
 /// (no generated text). The summary of the list plus [`track_card`].
+#[utoipa::path(get, path = "/v1/tours/detail", tag = "tours", params(TourQuery),
+    responses(
+        (status = 200, description = "The tour with its detail card", body = TourDetailAnswer),
+        (status = 404, description = "No such place, or no tour from this start", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn tour_detail(
     State(pool): State<PgPool>,
     State(cache): State<std::sync::Arc<TourCache>>,
     Query(query): Query<TourQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<TourDetailAnswer>, ApiError> {
     let (found, tour) = find_tour(&pool, &cache, &query).await?;
     let track = crate::detail::track(&tour);
-    let mut card = tour_summary(&tour, &query.to, &found.place_name);
-    if let (Value::Object(card), Value::Object(details)) =
-        (&mut card, track_card(&track, &found.index.landmarks))
-    {
-        card.extend(details);
-    }
-    card["gpx"] = Value::from(format!("v1/tours/gpx?to={}&from={}", query.to, query.from));
-    Ok(Json(json!({
-        "place": found.place,
-        "tour": card,
-        "data": found.data,
-    })))
+    let detail = TourDetail {
+        summary: tour_summary(&tour, &query.to, &found.place_name),
+        card: track_card(&track, &found.index.landmarks),
+        gpx: format!("v1/tours/gpx?to={}&from={}", query.to, query.from),
+    };
+    Ok(Json(TourDetailAnswer {
+        place: found.place,
+        tour: detail,
+        data: found.data,
+    }))
 }
 
 /// The detail of a walked line, shared by tours and planned routes: the elevation profile every
@@ -548,67 +637,77 @@ pub async fn tour_detail(
 pub(crate) fn track_card(
     track: &crate::detail::Track,
     landmarks: &crate::detail::Landmarks,
-) -> Value {
+) -> TrackCard {
     use crate::detail;
 
     let samples = detail::samples(track);
     let (climbs, descents) = detail::slopes(&samples);
     let round_1 = |v: f64| (v * 10.0).round() / 10.0;
     let round_6 = |v: f64| (v * 1e6).round() / 1e6;
-    let point = |sample: &detail::Sample| {
-        json!({
-            "ele": sample.ele.round(),
-            "distance_m": sample.distance_m.round(),
-            "position": [round_6(sample.position.0), round_6(sample.position.1)],
-        })
+    let point = |sample: &detail::Sample| PointOnTrack {
+        ele: sample.ele.round(),
+        distance_m: sample.distance_m.round(),
+        position: [round_6(sample.position.0), round_6(sample.position.1)],
     };
-    let slope = |slope: &detail::Slope| {
-        json!({
-            "from_m": slope.from_m.round(),
-            "to_m": slope.to_m.round(),
-            "change_m": slope.change_m.round(),
-            "gradient_pct": round_1(slope.gradient_pct),
-            "max_gradient_pct": round_1(slope.max_gradient_pct),
-        })
+    let slope = |slope: &detail::Slope| Slope {
+        from_m: slope.from_m.round(),
+        to_m: slope.to_m.round(),
+        change_m: slope.change_m.round(),
+        gradient_pct: round_1(slope.gradient_pct),
+        max_gradient_pct: round_1(slope.max_gradient_pct),
     };
-    let mut card = json!({
-        "difficulties": detail::difficulties(track)
+    let extremes = detail::extremes(&samples);
+    TrackCard {
+        difficulties: detail::difficulties(track)
             .iter()
-            .map(|g| json!({ "from_m": g.from_m.round(), "to_m": g.to_m.round(), "difficulty": g.difficulty }))
-            .collect::<Vec<_>>(),
-        "profile": {
-            "step_m": detail::SAMPLE_STEP_M,
-            "columns": ["distance_m", "ele", "lon", "lat"],
-            "samples": samples
-                .iter()
-                .map(|s| [s.distance_m.round(), round_1(s.ele), round_6(s.position.0), round_6(s.position.1)])
-                .collect::<Vec<_>>(),
-        },
-        "climbs": climbs.iter().map(slope).collect::<Vec<_>>(),
-        "descents": descents.iter().map(slope).collect::<Vec<_>>(),
-        "waypoints": detail::waypoints(&samples, landmarks)
-            .iter()
-            .map(|w| {
-                json!({
-                    "id": w.landmark.id,
-                    "name": w.landmark.name,
-                    "kind": w.landmark.kind,
-                    "ele": w.landmark.ele.map(f64::round),
-                    "distance_m": w.distance_m.round(),
-                    "position": [w.landmark.position.0, w.landmark.position.1],
-                })
+            .map(|g| GradedStretch {
+                from_m: g.from_m.round(),
+                to_m: g.to_m.round(),
+                difficulty: g.difficulty.clone(),
             })
-            .collect::<Vec<_>>(),
-    });
-    if let Some((highest, lowest)) = detail::extremes(&samples) {
-        card["highest"] = point(&highest);
-        card["lowest"] = point(&lowest);
+            .collect(),
+        profile: Profile {
+            step_m: detail::SAMPLE_STEP_M,
+            columns: ["distance_m", "ele", "lon", "lat"]
+                .map(str::to_owned)
+                .to_vec(),
+            samples: samples
+                .iter()
+                .map(|s| {
+                    [
+                        s.distance_m.round(),
+                        round_1(s.ele),
+                        round_6(s.position.0),
+                        round_6(s.position.1),
+                    ]
+                })
+                .collect(),
+        },
+        climbs: climbs.iter().map(slope).collect(),
+        descents: descents.iter().map(slope).collect(),
+        waypoints: detail::waypoints(&samples, landmarks)
+            .into_iter()
+            .map(|w| PlacePassed {
+                id: w.landmark.id,
+                name: w.landmark.name,
+                kind: w.landmark.kind,
+                ele: w.landmark.ele.map(f64::round),
+                distance_m: w.distance_m.round(),
+                position: [w.landmark.position.0, w.landmark.position.1],
+            })
+            .collect(),
+        highest: extremes.map(|(highest, _)| point(&highest)),
+        lowest: extremes.map(|(_, lowest)| point(&lowest)),
     }
-    card
 }
 
 /// `GET /v1/tours/gpx?to=&from=`: the round trip as GPX 1.1, one track with elevations, the named
 /// places passed as waypoints, and the OpenStreetMap credit.
+#[utoipa::path(get, path = "/v1/tours/gpx", tag = "tours", params(TourQuery),
+    responses(
+        (status = 200, description = "GPX 1.1 file (attachment)", body = String, content_type = "application/gpx+xml"),
+        (status = 404, description = "No such place, or no tour from this start", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn tour_gpx(
     State(pool): State<PgPool>,
     State(cache): State<std::sync::Arc<TourCache>>,

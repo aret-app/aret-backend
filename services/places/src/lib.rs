@@ -13,6 +13,7 @@ pub mod db;
 pub mod detail;
 pub mod network;
 pub mod plan;
+pub mod schema;
 pub mod terrain;
 pub mod tours;
 
@@ -84,6 +85,30 @@ impl AppState {
         self
     }
 }
+
+/// The places API as OpenAPI 3.1, generated from the handlers and [`schema`] (spec §6.3). Public:
+/// no login. Every answer carries the OpenStreetMap credit and licence (`data`).
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    info(
+        title = "aret-places",
+        description = "Place search, pre-built routes, tours and route planning \
+        from Aret's own OpenStreetMap catalogue (ADR-0017, ADR-0006). No login."
+    ),
+    paths(
+        api::search_places,
+        api::routes_near,
+        api::route_detail,
+        api::route_gpx,
+        api::tours_to,
+        api::tour_detail,
+        api::tour_gpx,
+        plan::plan_route,
+        plan::plan_gpx,
+    ),
+    components(schemas(aret_common::error::ProblemDetails))
+)]
+pub struct ApiDoc;
 
 /// The search API routes, ready to merge into the service's base router. Public: no login.
 pub fn router(state: AppState) -> Router {

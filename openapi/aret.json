@@ -1,0 +1,2364 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Aret API",
+    "description": "The Aret backend through its gateway. Accounts (login, registration, recovery) are Ory Kratos's own API under /kratos. Every answer may also be 429 Too Many Requests (rate limits per address) with a problem+json body and Retry-After.",
+    "version": "0.1.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Local stack (aret-backend compose.yaml)"
+    }
+  ],
+  "paths": {
+    "/api/identity/v1/account": {
+      "delete": {
+        "tags": [
+          "account"
+        ],
+        "summary": "`DELETE /v1/account`.",
+        "description": "Deletes the account and all its data (GDPR Art. 17). Needs a login from the last 15 minutes. The identity is removed from Kratos at once; each service purges its data right after the answer. Repeating the call is harmless.",
+        "operationId": "delete_account",
+        "responses": {
+          "202": {
+            "description": "Deletion accepted: the account can't sign in any more, data purges follow"
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The login is older than 15 minutes: log in again first",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/places/v1/places": {
+      "get": {
+        "tags": [
+          "places"
+        ],
+        "summary": "`GET /v1/places?q=`.",
+        "description": "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; peaks, passes and huts before villages. No water points.",
+        "operationId": "search_places",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "What the user typed.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Results, 1–50 (default 10).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Best matches first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlacesAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "q must be 2 to 100 characters",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalogue is still loading",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/plan": {
+      "post": {
+        "tags": [
+          "planning"
+        ],
+        "summary": "`POST /v1/plan`: a route through the given points over every path, track and road, with the\nsame detail as a tour. 422 when a point is far from any path or nothing joins the points.",
+        "description": "Plans a route from the first point through the others to the last (or back to the start) over every path, track and road, never harder than `max_sac`.",
+        "operationId": "plan_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The route with its detail card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad points or max_sac",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A point is far from any path, or nothing joins the points within the grade",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many plans from this address (gateway)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Route planning unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/plan/gpx": {
+      "post": {
+        "tags": [
+          "planning"
+        ],
+        "summary": "`POST /v1/plan/gpx`: the same route as a GPX 1.1 download.",
+        "operationId": "plan_gpx",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "GPX 1.1 file (attachment)",
+            "content": {
+              "application/gpx+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A point is far from any path, or nothing joins the points within the grade",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Route planning unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/routes": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "summary": "`GET /v1/routes?near=` or `?lat=&lon=`.",
+        "description": "Pre-built routes around a place or position: those reaching it (within 200 m) first, then those nearby.",
+        "operationId": "routes_near",
+        "parameters": [
+          {
+            "name": "near",
+            "in": "query",
+            "description": "A place id from `/v1/places`, e.g. `node/3140315349`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lat",
+            "in": "query",
+            "description": "Or a position.",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "lon",
+            "in": "query",
+            "description": "Or a position.",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "radius_m",
+            "in": "query",
+            "description": "How far to look, in metres (default 3,000, at most 10,000).",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Routes reaching the place first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutesNearAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Give near= or lat= and lon=",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such place",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalogue is still loading",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/routes/{osm_id}": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "summary": "`GET /v1/routes/{osm_id}`: summary, all fields, geometry (GeoJSON) and elevation profiles.",
+        "operationId": "route_detail",
+        "parameters": [
+          {
+            "name": "osm_id",
+            "in": "path",
+            "description": "OpenStreetMap relation id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteDetailAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such route",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalogue is still loading",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/routes/{osm_id}/gpx": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "summary": "`GET /v1/routes/{osm_id}/gpx`: one track, one segment per line (a route with gaps keeps them).",
+        "operationId": "route_gpx",
+        "parameters": [
+          {
+            "name": "osm_id",
+            "in": "path",
+            "description": "OpenStreetMap relation id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GPX 1.1 file (attachment)",
+            "content": {
+              "application/gpx+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such route",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/tours": {
+      "get": {
+        "tags": [
+          "tours"
+        ],
+        "summary": "`GET /v1/tours?to=`: round trips from a car park or village to the place and back, through the\nnetwork of marked trails, with totals ([`crate::tours`]).",
+        "description": "Ready-to-walk round trips to a place from car parks and villages, over marked trails joined only where they really meet; quickest first.",
+        "operationId": "tours_to",
+        "parameters": [
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The place to reach, e.g. `node/3140315349`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many tours, 1–10 (default 6).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Quickest first; empty when no start reaches the place",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToursAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such place",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalogue is still loading",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/tours/detail": {
+      "get": {
+        "tags": [
+          "tours"
+        ],
+        "summary": "`GET /v1/tours/detail?to=&from=`: everything a tour's detail card shows, only numbers and data\n(no generated text). The summary of the list plus [`track_card`].",
+        "operationId": "tour_detail",
+        "parameters": [
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The place to reach, e.g. `node/3140315349`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The tour's start (car park or village), e.g. `way/123`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tour with its detail card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TourDetailAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such place, or no tour from this start",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The catalogue is still loading",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/tours/gpx": {
+      "get": {
+        "tags": [
+          "tours"
+        ],
+        "summary": "`GET /v1/tours/gpx?to=&from=`: the round trip as GPX 1.1, one track with elevations, the named\nplaces passed as waypoints, and the OpenStreetMap credit.",
+        "operationId": "tour_gpx",
+        "parameters": [
+          {
+            "name": "to",
+            "in": "query",
+            "description": "The place to reach, e.g. `node/3140315349`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "The tour's start (car park or village), e.g. `way/123`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GPX 1.1 file (attachment)",
+            "content": {
+              "application/gpx+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such place, or no tour from this start",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tracks/v1/tracks": {
+      "get": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "`GET /v1/tracks?limit=&cursor=`: the user's tracks, newest first.",
+        "operationId": "list_tracks",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1 to 100 (default 20).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "`next_cursor` from the previous page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "`POST /v1/tracks`: 201 for a new track, 200 if this user already saved this id (retry),\n409 if another user's track has it.",
+        "operationId": "create_track",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTrack"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Already saved by this user (a retry)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackSummary"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid track",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another user's track has this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/tracks/v1/tracks/gpx": {
+      "post": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "`POST /v1/tracks/gpx?id=&title=` with a GPX file as the body: same rules and answers as\n`POST /v1/tracks`.",
+        "operationId": "import_gpx",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "description": "Client-generated track id (UUID v7), as for `POST /v1/tracks`: makes uploads idempotent.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "description": "Overrides the track name from the file.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "A GPX 1.1 file",
+          "content": {
+            "application/gpx+xml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Already saved by this user (a retry)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackSummary"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid GPX or track",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another user's track has this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/tracks/v1/tracks/{id}": {
+      "get": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "`GET /v1/tracks/{id}`: one of the user's tracks with all points; 404 for anything else,\nincluding other users' tracks (no hint that they exist).",
+        "operationId": "get_track",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Track id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The track with all its points",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrackDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such track for this user",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/tracks/v1/tracks/{id}/gpx": {
+      "get": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "`GET /v1/tracks/{id}/gpx`: one of the user's tracks as a GPX 1.1 download.",
+        "operationId": "export_gpx",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Track id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GPX 1.1 file (attachment)",
+            "content": {
+              "application/gpx+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such track for this user",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "DataInfo": {
+        "type": "object",
+        "description": "Credit, licence and dates of the data; every answer has it.",
+        "required": [
+          "attribution",
+          "license"
+        ],
+        "properties": {
+          "attribution": {
+            "type": "string",
+            "description": "Credit to show: \"© OpenStreetMap contributors\"."
+          },
+          "license": {
+            "type": "string",
+            "description": "Licence of the data: `ODbL-1.0`."
+          },
+          "catalogue_built_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When aret-maps built the catalogue (RFC 3339)."
+          },
+          "osm_data_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the OpenStreetMap data was current (RFC 3339)."
+          },
+          "elevation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Elevation credit, on answers with computed elevation (planned routes)."
+          }
+        }
+      },
+      "GradedStretch": {
+        "type": "object",
+        "description": "A stretch with one difficulty.",
+        "required": [
+          "from_m",
+          "to_m",
+          "difficulty"
+        ],
+        "properties": {
+          "from_m": {
+            "type": "number",
+            "format": "double",
+            "description": "From, metres from the start."
+          },
+          "to_m": {
+            "type": "number",
+            "format": "double",
+            "description": "To."
+          },
+          "difficulty": {
+            "type": "string",
+            "description": "CAI grade (tours), SAC `T1`–`T6` (planned routes), or `road`, `track`, `path`, `unknown`."
+          }
+        }
+      },
+      "LineString": {
+        "type": "object",
+        "description": "A GeoJSON LineString.",
+        "required": [
+          "type",
+          "coordinates"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `LineString`.",
+            "example": "LineString"
+          },
+          "coordinates": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "Points along the line."
+          }
+        }
+      },
+      "MultiLineString": {
+        "type": "object",
+        "description": "A GeoJSON MultiLineString: one line per piece (gaps between pieces are never joined).",
+        "required": [
+          "type",
+          "coordinates"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `MultiLineString`.",
+            "example": "MultiLineString"
+          },
+          "coordinates": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number",
+                  "format": "double"
+                }
+              }
+            },
+            "description": "The pieces."
+          }
+        }
+      },
+      "NearPlace": {
+        "type": "object",
+        "description": "The place or position routes were searched around.",
+        "required": [
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Place id, when searched by place."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its kind."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where.",
+            "example": [
+              10.324105,
+              44.034456
+            ]
+          }
+        }
+      },
+      "NearbyRoute": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RouteSummary",
+            "description": "The route."
+          },
+          {
+            "type": "object",
+            "required": [
+              "relation",
+              "distance_m"
+            ],
+            "properties": {
+              "relation": {
+                "$ref": "#/components/schemas/Relation",
+                "description": "Reaches the place or passes nearby."
+              },
+              "distance_m": {
+                "type": "number",
+                "format": "double",
+                "description": "Closest distance to the place, in metres."
+              }
+            }
+          }
+        ],
+        "description": "A route near a place."
+      },
+      "NewTrack": {
+        "type": "object",
+        "description": "Body of `POST /v1/tracks`.",
+        "required": [
+          "id",
+          "points"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Generated by the client, ideally a UUID v7; the same id makes the upload idempotent."
+          },
+          "title": {
+            "type": "string",
+            "description": "Optional name of the hike."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackPoint"
+            },
+            "description": "Recorded points in time order."
+          }
+        }
+      },
+      "PlaceHit": {
+        "type": "object",
+        "description": "A place found by name.",
+        "required": [
+          "id",
+          "kind",
+          "type",
+          "position",
+          "score"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "OpenStreetMap id, e.g. `node/3140315349`."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`peak`, `pass`, `hut`, `trailhead` or `settlement`."
+          },
+          "type": {
+            "type": "string",
+            "description": "Finer type, e.g. `alpine_hut`, `saddle`, `village`."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name."
+          },
+          "ele": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Elevation in metres."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where it is.",
+            "example": [
+              10.324105,
+              44.034456
+            ]
+          },
+          "score": {
+            "type": "number",
+            "format": "double",
+            "description": "Match quality (higher is better)."
+          }
+        }
+      },
+      "PlacePassed": {
+        "type": "object",
+        "description": "A named place passed along the way.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "distance_m",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Place id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`peak`, `pass`, `hut` or `settlement`."
+          },
+          "ele": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Elevation."
+          },
+          "distance_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Where it's passed, metres from the start."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where the place is.",
+            "example": [
+              10.324105,
+              44.034456
+            ]
+          }
+        }
+      },
+      "PlacesAnswer": {
+        "type": "object",
+        "description": "`GET /v1/places`.",
+        "required": [
+          "places",
+          "data"
+        ],
+        "properties": {
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaceHit"
+            },
+            "description": "Best matches first."
+          },
+          "data": {
+            "$ref": "#/components/schemas/DataInfo",
+            "description": "Credits."
+          }
+        }
+      },
+      "PlanAnswer": {
+        "type": "object",
+        "description": "`POST /v1/plan`.",
+        "required": [
+          "route",
+          "data"
+        ],
+        "properties": {
+          "route": {
+            "$ref": "#/components/schemas/PlannedRoute",
+            "description": "The route."
+          },
+          "data": {
+            "$ref": "#/components/schemas/DataInfo",
+            "description": "Credits (with elevation)."
+          }
+        }
+      },
+      "PlanRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/plan` and `POST /v1/plan/gpx`.",
+        "required": [
+          "points"
+        ],
+        "properties": {
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "[longitude, latitude] of the start, the waypoints in order, and the destination (for a round\ntrip, the last point is where you turn back)."
+          },
+          "round_trip": {
+            "type": "boolean",
+            "description": "Come back to the start."
+          },
+          "max_sac": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Hardest SAC grade allowed, 1–6 (default 3).",
+            "minimum": 0
+          }
+        },
+        "example": {
+          "max_sac": 3,
+          "points": [
+            [
+              10.342544,
+              44.052598
+            ],
+            [
+              10.324105,
+              44.034456
+            ]
+          ],
+          "round_trip": true
+        }
+      },
+      "PlannedRoute": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TrackCard",
+            "description": "Profile, difficulty, climbs, places passed."
+          },
+          {
+            "type": "object",
+            "required": [
+              "points",
+              "round_trip",
+              "max_sac",
+              "length_m",
+              "ascent_m",
+              "descent_m",
+              "duration_min",
+              "geometry"
+            ],
+            "properties": {
+              "points": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "double"
+                  }
+                },
+                "description": "The points asked for."
+              },
+              "round_trip": {
+                "type": "boolean",
+                "description": "Back to the start."
+              },
+              "max_sac": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Hardest SAC grade allowed.",
+                "minimum": 0
+              },
+              "length_m": {
+                "type": "number",
+                "format": "double",
+                "description": "Length in metres."
+              },
+              "ascent_m": {
+                "type": "number",
+                "format": "double",
+                "description": "Climbing."
+              },
+              "descent_m": {
+                "type": "number",
+                "format": "double",
+                "description": "Descending."
+              },
+              "duration_min": {
+                "type": "integer",
+                "format": "int32",
+                "description": "DIN 33466 walking time, no breaks.",
+                "minimum": 0
+              },
+              "difficulty": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Hardest SAC grade met, `null` if no stretch is graded."
+              },
+              "shared_back_pct": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double",
+                "description": "For a round trip, the percentage of the way back on the same ways as the way out."
+              },
+              "geometry": {
+                "$ref": "#/components/schemas/LineString",
+                "description": "The route."
+              }
+            }
+          }
+        ],
+        "description": "A planned route."
+      },
+      "PointOnTrack": {
+        "type": "object",
+        "description": "A point of the track.",
+        "required": [
+          "ele",
+          "distance_m",
+          "position"
+        ],
+        "properties": {
+          "ele": {
+            "type": "number",
+            "format": "double",
+            "description": "Elevation."
+          },
+          "distance_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Metres from the start."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where.",
+            "example": [
+              10.324105,
+              44.034456
+            ]
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "An error answer as documented in the OpenAPI spec (RFC 9457 problem details,\n`application/problem+json`); [`ApiError`] writes exactly these fields.",
+        "required": [
+          "type",
+          "title",
+          "status"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Always `about:blank`: the status says what went wrong."
+          },
+          "title": {
+            "type": "string",
+            "description": "The status's reason phrase, e.g. `Not Found`."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status code.",
+            "minimum": 0
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A human-readable explanation, when there is one."
+          }
+        },
+        "example": {
+          "detail": "missing bearer token",
+          "status": 401,
+          "title": "Unauthorized",
+          "type": "about:blank"
+        }
+      },
+      "Profile": {
+        "type": "object",
+        "description": "Elevation samples every 50 m.",
+        "required": [
+          "step_m",
+          "columns",
+          "samples"
+        ],
+        "properties": {
+          "step_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Distance between samples, metres."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Always `[\"distance_m\", \"ele\", \"lon\", \"lat\"]`."
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "`[distance_m, ele, lon, lat]` per sample: the position lets a chart cursor mark the map."
+          }
+        }
+      },
+      "Relation": {
+        "type": "string",
+        "description": "Whether a route reaches the place or only passes nearby.",
+        "enum": [
+          "reaches",
+          "nearby"
+        ]
+      },
+      "RouteDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RouteSummary",
+            "description": "The summary fields."
+          },
+          {
+            "type": "object",
+            "required": [
+              "pieces",
+              "missing_ways",
+              "has_sub_routes",
+              "geometry",
+              "osm_url"
+            ],
+            "properties": {
+              "operator": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Who maintains it."
+              },
+              "difficulty_source": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Where the difficulty comes from (`cai_scale`, `sac_scale`)."
+              },
+              "from": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Start name from OpenStreetMap."
+              },
+              "to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "End name from OpenStreetMap."
+              },
+              "osmc_symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Waymark, OSM `osmc:symbol`."
+              },
+              "pieces": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Number of pieces (1 when complete)."
+              },
+              "missing_ways": {
+                "type": "integer",
+                "format": "int32",
+                "description": "Member ways missing from the extract."
+              },
+              "has_sub_routes": {
+                "type": "boolean",
+                "description": "A super-route made of sub-routes."
+              },
+              "ele_min": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double",
+                "description": "Lowest point."
+              },
+              "ele_end": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double",
+                "description": "Elevation at the end."
+              },
+              "profiles": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "format": "double"
+                    }
+                  }
+                },
+                "description": "Elevation profile per piece: `[distance_m, ele]` pairs."
+              },
+              "geometry": {
+                "$ref": "#/components/schemas/MultiLineString",
+                "description": "The route."
+              },
+              "osm_url": {
+                "type": "string",
+                "description": "The relation on openstreetmap.org."
+              }
+            }
+          }
+        ],
+        "description": "One pre-built route with everything known about it."
+      },
+      "RouteDetailAnswer": {
+        "type": "object",
+        "description": "`GET /v1/routes/{osm_id}`.",
+        "required": [
+          "route",
+          "data"
+        ],
+        "properties": {
+          "route": {
+            "$ref": "#/components/schemas/RouteDetail",
+            "description": "The route."
+          },
+          "data": {
+            "$ref": "#/components/schemas/DataInfo",
+            "description": "Credits."
+          }
+        }
+      },
+      "RouteSummary": {
+        "type": "object",
+        "description": "A pre-built route's summary.",
+        "required": [
+          "osm_id",
+          "cai",
+          "difficulty",
+          "length_m",
+          "complete",
+          "start"
+        ],
+        "properties": {
+          "osm_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "OpenStreetMap relation id."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name."
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trail number, e.g. `126`."
+          },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`lwn`, `rwn`, `nwn` or `iwn`."
+          },
+          "cai": {
+            "type": "boolean",
+            "description": "A CAI trail."
+          },
+          "difficulty": {
+            "type": "string",
+            "description": "CAI grade (`T`, `E`, `EE`, `EEA…`) or `unknown`."
+          },
+          "length_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Length in metres."
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "One piece without gaps."
+          },
+          "ascent_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Climbing in metres."
+          },
+          "descent_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Descending in metres."
+          },
+          "ele_max": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Highest point in metres."
+          },
+          "ele_start": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Elevation at the start."
+          },
+          "duration_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "DIN 33466 walking time from the start, in minutes."
+          },
+          "duration_reverse_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Walking time the other way."
+          },
+          "start": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where it starts."
+          }
+        }
+      },
+      "RoutesNearAnswer": {
+        "type": "object",
+        "description": "`GET /v1/routes`.",
+        "required": [
+          "place",
+          "radius_m",
+          "routes",
+          "data"
+        ],
+        "properties": {
+          "place": {
+            "$ref": "#/components/schemas/NearPlace",
+            "description": "Searched around."
+          },
+          "radius_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Search radius in metres."
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NearbyRoute"
+            },
+            "description": "Routes reaching the place first, then nearby ones."
+          },
+          "data": {
+            "$ref": "#/components/schemas/DataInfo",
+            "description": "Credits."
+          }
+        }
+      },
+      "Slope": {
+        "type": "object",
+        "description": "A climb or descent of at least 100 m.",
+        "required": [
+          "from_m",
+          "to_m",
+          "change_m",
+          "gradient_pct",
+          "max_gradient_pct"
+        ],
+        "properties": {
+          "from_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Start, metres from the start."
+          },
+          "to_m": {
+            "type": "number",
+            "format": "double",
+            "description": "End."
+          },
+          "change_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Metres up or down."
+          },
+          "gradient_pct": {
+            "type": "number",
+            "format": "double",
+            "description": "Average gradient, percent."
+          },
+          "max_gradient_pct": {
+            "type": "number",
+            "format": "double",
+            "description": "Steepest over 100 m, percent."
+          }
+        }
+      },
+      "StartKind": {
+        "type": "string",
+        "description": "Where a tour starts.",
+        "enum": [
+          "car_park",
+          "village"
+        ]
+      },
+      "TargetPlace": {
+        "type": "object",
+        "description": "The place a tour goes to.",
+        "required": [
+          "id",
+          "kind",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Place id."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Kind."
+          },
+          "ele": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Elevation."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where.",
+            "example": [
+              10.324105,
+              44.034456
+            ]
+          }
+        }
+      },
+      "TourDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TourSummary",
+            "description": "As in the list."
+          },
+          {
+            "$ref": "#/components/schemas/TrackCard",
+            "description": "Profile, difficulty, climbs, places passed."
+          },
+          {
+            "type": "object",
+            "required": [
+              "gpx"
+            ],
+            "properties": {
+              "gpx": {
+                "type": "string",
+                "description": "Path of the GPX download, relative to the API root."
+              }
+            }
+          }
+        ],
+        "description": "One tour with its detail card."
+      },
+      "TourDetailAnswer": {
+        "type": "object",
+        "description": "`GET /v1/tours/detail`.",
+        "required": [
+          "place",
+          "tour",
+          "data"
+        ],
+        "properties": {
+          "place": {
+            "$ref": "#/components/schemas/TargetPlace",
+            "description": "The place."
+          },
+          "tour": {
+            "$ref": "#/components/schemas/TourDetail",
+            "description": "The tour."
+          },
+          "data": {
+            "$ref": "#/components/schemas/DataInfo",
+            "description": "Credits."
+          }
+        }
+      },
+      "TourShape": {
+        "type": "string",
+        "description": "Up and back the same way, or a loop.",
+        "enum": [
+          "out_and_back",
+          "loop"
+        ]
+      },
+      "TourStart": {
+        "type": "object",
+        "description": "A tour's start.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "position",
+          "ele"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Place id (pass it as `from` for the detail)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name, e.g. \"car park near Foce di Pianza\"."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StartKind",
+            "description": "Car park or village."
+          },
+          "position": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "Where.",
+            "example": [
+              10.324105,
+              44.034456
+            ]
+          },
+          "ele": {
+            "type": "number",
+            "format": "double",
+            "description": "Elevation in metres."
+          }
+        }
+      },
+      "TourSummary": {
+        "type": "object",
+        "description": "A ready-to-walk round trip to a place.",
+        "required": [
+          "id",
+          "shape",
+          "title",
+          "start",
+          "via_up",
+          "via_down",
+          "route_ids",
+          "length_m",
+          "ascent_m",
+          "descent_m",
+          "duration_min",
+          "difficulty",
+          "ele_max",
+          "geometry"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`<place id>~<start id>`."
+          },
+          "shape": {
+            "$ref": "#/components/schemas/TourShape",
+            "description": "Loop or out-and-back."
+          },
+          "title": {
+            "type": "string",
+            "description": "\"<place> from <start>\"."
+          },
+          "start": {
+            "$ref": "#/components/schemas/TourStart",
+            "description": "Where it starts and ends."
+          },
+          "via_up": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Routes followed up, in order."
+          },
+          "via_down": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Routes followed down, in order."
+          },
+          "route_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Their relation ids."
+          },
+          "length_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Round-trip length in metres."
+          },
+          "ascent_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Climbing."
+          },
+          "descent_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Descending."
+          },
+          "duration_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "DIN 33466 walking time, no breaks.",
+            "minimum": 0
+          },
+          "difficulty": {
+            "type": "string",
+            "description": "Hardest CAI grade, or `unknown`."
+          },
+          "ele_max": {
+            "type": "number",
+            "format": "double",
+            "description": "Highest point."
+          },
+          "geometry": {
+            "$ref": "#/components/schemas/MultiLineString",
+            "description": "The walked lines (one for out-and-back, two for a loop)."
+          }
+        }
+      },
+      "ToursAnswer": {
+        "type": "object",
+        "description": "`GET /v1/tours`.",
+        "required": [
+          "place",
+          "tours",
+          "data"
+        ],
+        "properties": {
+          "place": {
+            "$ref": "#/components/schemas/TargetPlace",
+            "description": "The place."
+          },
+          "tours": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TourSummary"
+            },
+            "description": "Quickest first."
+          },
+          "data": {
+            "$ref": "#/components/schemas/DataInfo",
+            "description": "Credits."
+          }
+        }
+      },
+      "TrackCard": {
+        "type": "object",
+        "description": "The detail of a walked line, shared by tours and planned routes.",
+        "required": [
+          "difficulties",
+          "profile",
+          "climbs",
+          "descents",
+          "waypoints"
+        ],
+        "properties": {
+          "difficulties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GradedStretch"
+            },
+            "description": "The difficulty stretch by stretch, back to back."
+          },
+          "profile": {
+            "$ref": "#/components/schemas/Profile",
+            "description": "Elevation profile with positions."
+          },
+          "climbs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Slope"
+            },
+            "description": "Climbs of 100 m or more, in order."
+          },
+          "descents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Slope"
+            },
+            "description": "Descents of 100 m or more, in order."
+          },
+          "waypoints": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlacePassed"
+            },
+            "description": "Named places passed, in order."
+          },
+          "highest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PointOnTrack",
+                "description": "Highest point."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lowest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PointOnTrack",
+                "description": "Lowest point."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "TrackDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TrackSummary",
+            "description": "Summary fields."
+          },
+          {
+            "type": "object",
+            "required": [
+              "points"
+            ],
+            "properties": {
+              "points": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TrackPoint"
+                },
+                "description": "Every recorded point, in time order."
+              }
+            }
+          }
+        ],
+        "description": "A track with all its points, from `GET /v1/tracks/{id}`."
+      },
+      "TrackPage": {
+        "type": "object",
+        "description": "One page of `GET /v1/tracks`.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackSummary"
+            },
+            "description": "Tracks, newest first."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to get the next page; absent on the last page."
+          }
+        }
+      },
+      "TrackPoint": {
+        "type": "object",
+        "description": "One recorded GPS point.",
+        "required": [
+          "lat",
+          "lon",
+          "ele",
+          "time"
+        ],
+        "properties": {
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "description": "Latitude in degrees (WGS 84)."
+          },
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "description": "Longitude in degrees (WGS 84)."
+          },
+          "ele": {
+            "type": "number",
+            "format": "double",
+            "description": "Elevation in metres."
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the point was recorded (RFC 3339)."
+          }
+        }
+      },
+      "TrackSummary": {
+        "type": "object",
+        "description": "A track without its points, as listed in `GET /v1/tracks`.",
+        "required": [
+          "id",
+          "title",
+          "started_at",
+          "ended_at",
+          "distance_m",
+          "ascent_m",
+          "descent_m",
+          "point_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Track id."
+          },
+          "title": {
+            "type": "string",
+            "description": "Title, possibly empty."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time of the first point."
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time of the last point."
+          },
+          "distance_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Length on the ground, in metres."
+          },
+          "ascent_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Total climb, in metres."
+          },
+          "descent_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Total descent, in metres."
+          },
+          "point_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of recorded points."
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Kratos session JWT from /kratos/sessions/whoami?tokenize_as=aret"
+      }
+    }
+  }
+}

@@ -290,6 +290,20 @@ for the pilot region.
 The test console's **Plan your own route** card adds points from the place search or by clicking the map
 ("Pick on the map"), reorders and removes them, and shows the route with the tour detail card.
 
+## API contract (OpenAPI)
+[`openapi/aret.json`](openapi/aret.json) is the whole API as clients see it through the gateway (OpenAPI 3.1):
+identity, tracks and places under `/api/identity`, `/api/tracks` and `/api/places`, with every answer's
+fields, the errors (problem+json) and which calls need the bearer token. It is **generated from the code**
+(`utoipa` annotations on the handlers, typed answers in `services/places/src/schema.rs`), and a test fails when
+the file and the code disagree. After changing an endpoint:
+
+```bash
+cargo run -p aret-openapi > openapi/aret.json
+```
+
+CI publishes it as the `openapi` artifact; the iOS app generates its client from it (`swift-openapi-generator`).
+Kratos's own endpoints (login, registration, recovery) are documented by Ory, not here.
+
 ## Rate limits
 The gateway blocks an address that sends too many requests: **429 Too Many Requests**, a `Retry-After`
 header and a problem+json body. Limits per client IP, over a sliding minute

@@ -18,6 +18,8 @@ pub mod webhook;
 
 use std::sync::Arc;
 
+use aret_common::openapi::BearerAuth;
+
 use aret_auth::JwtVerifier;
 use axum::Router;
 use axum::extract::FromRef;
@@ -63,6 +65,17 @@ impl FromRef<AppState> for KratosAdmin {
         state.kratos.clone()
     }
 }
+
+/// The identity API as OpenAPI 3.1, generated from the handlers (spec §6.3). The Kratos web hook
+/// (`/internal/...`) is internal and left out.
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    info(title = "aret-identity", description = "Account operations on top of Ory Kratos (ADR-0008)."),
+    paths(account::delete_account),
+    components(schemas(aret_common::error::ProblemDetails)),
+    modifiers(&BearerAuth),
+)]
+pub struct ApiDoc;
 
 /// The identity API routes, ready to merge into the service's base router.
 pub fn router(state: AppState) -> Router {

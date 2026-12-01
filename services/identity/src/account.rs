@@ -12,7 +12,7 @@
 //! harmless.
 
 use aret_auth::AuthenticatedUser;
-use aret_common::error::ApiError;
+use aret_common::error::{ApiError, ProblemDetails};
 use axum::extract::State;
 use axum::http::StatusCode;
 use sqlx::PgPool;
@@ -26,6 +26,15 @@ use crate::users;
 pub const FRESH_LOGIN_MAX_AGE: Duration = Duration::minutes(15);
 
 /// `DELETE /v1/account`.
+#[utoipa::path(delete, path = "/v1/account", tag = "account", security(("bearer" = [])),
+    description = "Deletes the account and all its data (GDPR Art. 17). Needs a login from the last 15 \
+        minutes. The identity is removed from Kratos at once; each service purges its data right after \
+        the answer. Repeating the call is harmless.",
+    responses(
+        (status = 202, description = "Deletion accepted: the account can't sign in any more, data purges follow"),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "The login is older than 15 minutes: log in again first", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn delete_account(
     State(pool): State<PgPool>,
     State(kratos): State<KratosAdmin>,

@@ -69,6 +69,23 @@ impl fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// An error answer as documented in the OpenAPI spec (RFC 9457 problem details,
+/// `application/problem+json`); [`ApiError`] writes exactly these fields.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = Problem, example = json!({"type": "about:blank", "title": "Unauthorized", "status": 401, "detail": "missing bearer token"}))]
+pub struct ProblemDetails {
+    /// Always `about:blank`: the status says what went wrong.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The status's reason phrase, e.g. `Not Found`.
+    pub title: String,
+    /// The HTTP status code.
+    pub status: u16,
+    /// A human-readable explanation, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Wire format of RFC 9457 problem details.
 #[derive(Serialize)]
 struct Problem<'detail> {
