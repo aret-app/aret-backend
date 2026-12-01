@@ -18,11 +18,18 @@
           "account"
         ],
         "summary": "`DELETE /v1/account`.",
-        "description": "Deletes the account and all its data (GDPR Art. 17). Needs a login from the last 15 minutes. The identity is removed from Kratos at once; each service purges its data right after the answer. Repeating the call is harmless.",
+        "description": "Deletes the account and all its data (GDPR Art. 17). Needs a login from the last 15 minutes. The account is disabled at once (no sign-in, every session revoked) and erased with all its data 30 days later; until then support can restore it. Repeating the call keeps the first date.",
         "operationId": "delete_account",
         "responses": {
           "202": {
-            "description": "Deletion accepted: the account can't sign in any more, data purges follow"
+            "description": "Account disabled, erasure scheduled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletionScheduled"
+                }
+              }
+            }
           },
           "401": {
             "description": "Missing or invalid token",
@@ -997,6 +1004,20 @@
               "null"
             ],
             "description": "Elevation credit, on answers with computed elevation (planned routes)."
+          }
+        }
+      },
+      "DeletionScheduled": {
+        "type": "object",
+        "description": "Answer of `DELETE /v1/account`.",
+        "properties": {
+          "erase_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the account and all its data will be erased (RFC 3339); `null` if that already\nhappened. Until then the account is disabled and support can restore it."
           }
         }
       },

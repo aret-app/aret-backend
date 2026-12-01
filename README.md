@@ -320,22 +320,38 @@ Uptime Kuma) don't go through the gateway. **Behind Cloudflare** (ADR-0019) Cadd
 addresses as `trusted_proxies`, or hikers would share the limits of a few Cloudflare addresses.
 
 ## Account deletion (GDPR right to erasure)
-`DELETE /v1/account` on aret-identity (aret-backend#13); the test console has a **Delete my account** button.
+`DELETE /v1/account` on aret-identity (aret-backend#13), with a **30-day grace period** (ADR-0020); the test
+console has a **Delete my account** button.
 
 1. Needs a session JWT from a login in the **last 15 minutes** (claim `authenticated_at`, added by
-   [jwt-claims.jsonnet](dev/kratos/jwt-claims.jsonnet)); otherwise **403**. Answers **202**; repeating is harmless.
-2. identity-svc marks the account deleted (the `users` row stays as an ids-only tombstone) and queues
-   `user.deleted`, in one transaction.
-3. It deletes the identity from Kratos **at once**: email, password and every session are gone, so
-   nobody can sign in. If Kratos is unreachable, the catch-up loop retries.
+   [jwt-claims.jsonnet](dev/kratos/jwt-claims.jsonnet)); otherwise **403**.
+2. **Disabled at once:** the Kratos identity becomes `inactive` (nobody can sign in) and every session is
+   revoked. Answers **202** with `erase_after`, 30 days later; repeating keeps that date. The data stays
+   untouched and isn't shown or used. Already-issued JWTs work until they expire (up to 10 minutes).
+   If Kratos is unreachable, the catch-up loop retries the disable.
+3. **Erased after 30 days:** the catch-up loop (every 5 minutes) marks the account deleted (the `users` row
+   stays as an ids-only tombstone) and queues `user.deleted` in one transaction, then deletes the identity
+   from Kratos: email, password and sessions are gone.
 4. tracks-svc deletes all the user's tracks, keeps a tombstone (`deleted_users`) and queues
-   `purge.completed`, in one transaction. JWTs stay valid up to 10 minutes, so saving a track checks
-   the tombstone; a per-user lock stops an upload racing the purge from leaving a track behind.
+   `purge.completed`, in one transaction. A per-user lock stops an upload racing the purge from leaving a
+   track behind.
 5. identity-svc records each `purge.completed` (`purges` table) and logs a warning when a service in
-   `Service::ALL_WITH_USER_DATA` hasn't confirmed a day after the deletion. **A new service holding
+   `Service::ALL_WITH_USER_DATA` hasn't confirmed a day after the erasure. **A new service holding
    user data must consume `user.deleted`, answer `purge.completed` and be added to that list.**
 
-Nothing is kept after deletion. Keeping anonymous statistics is an open decision (aret-app/aret-docs#25).
+**Support commands** (run in the identity container; account id or email):
+
+```bash
+docker compose exec identity /service admin status someone@example.com
+docker compose exec identity /service admin restore someone@example.com
+docker compose exec identity /service admin erase-now someone@example.com
+```
+
+`restore` undoes a deletion during the 30 days. `erase-now` erases at once, for a **request by email**:
+first check it comes from the account owner (GDPR Art. 12(6)), e.g. answer only to the account's own
+address. Either way GDPR's limit is one month from the request (Art. 12(3)); 30 days stays within it.
+
+Nothing is kept after the erasure. Keeping anonymous statistics is an open decision (aret-app/aret-docs#25).
 
 ## Account recovery (forgot password)
 Kratos's recovery flow with a one-time code ([dev/kratos/kratos.yml](dev/kratos/kratos.yml), aret-backend#15):
