@@ -233,11 +233,27 @@ services:
       - ${ARET_ROUTING_DIR:-../aret-maps/out/routing}:/custom_files
     environment:
       use_tiles_ignore_pbf: "True"
-      build_elevation: "True"     # elevation for the hill costs (Valhalla's own 30 m tiles)
+      # No Valhalla elevation data (ADR-0019): we read elevation from TINITALY ourselves, so it would
+      # only weigh hills when choosing between routes, for a few GB of extra files for all of Italy
+      build_elevation: "False"
       build_admins: "True"        # country access rules for pedestrians
       build_time_zones: "False"   # only for timed transit/driving
       use_default_speeds_config: "False"   # car speeds, not needed for walking
       server_threads: "2"         # Colima's 4 GB VM: more threads, more memory while building
+    # Cap Valhalla's tile cache at 256 MB (default 1 GB) so it can't grow into the backend's memory on
+    # a 4 GB server (ADR-0019), then start the image as usual. The image keeps this key when it
+    # refreshes its config.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        f=/custom_files/valhalla.json
+        if [ -f "$$f" ]; then
+          jq '.mjolnir.max_cache_size = 268435456' "$$f" > "$$f.tmp" && mv "$$f.tmp" "$$f"
+        else
+          valhalla_build_config --mjolnir-max-cache-size 268435456 > "$$f"
+        fi
+        exec /valhalla/scripts/docker-entrypoint.sh build_tiles
     ports:
       - "127.0.0.1:8002:8002"   # internal in production; open here to try the API by hand
     restart: unless-stopped
