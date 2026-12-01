@@ -56,7 +56,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | RustFS (S3-compatible files; MinIO is discontinued) | `rustfs/rustfs:1.0.5` | S3 `:9000`, console http://127.0.0.1:9001/rustfs/console/ |
 | Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
 | aret-identity / aret-tracks / aret-places / aret-weather | built from this repo | `:8081` / `:8082` / `:8083` / `:8084` |
-| Gateway + test web app (Caddy + rate limits) | built from [dev/gateway/Dockerfile](dev/gateway/Dockerfile) (`caddy:2.11` + `caddy-ratelimit`) | **http://127.0.0.1:8080** |
+| Gateway (Caddy + rate limits) | built from [dev/gateway/Dockerfile](dev/gateway/Dockerfile) (`caddy:2.11` + `caddy-ratelimit`) | **http://127.0.0.1:8080** |
 | Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `ghcr.io/valhalla/valhalla-scripted:3.9.3` | `:8002` |
 | Uptime Kuma (status of every service; monitors in [dev/uptime-kuma](dev/uptime-kuma/README.md)) | `louislam/uptime-kuma:2.5.12-slim-rootless` | **http://127.0.0.1:3001** |
 
@@ -87,41 +87,19 @@ curl -s -X POST "127.0.0.1:4433/self-service/registration?flow=$FLOW" \
   | jq '{identity: .identity.id, email: .identity.traits.email, got_session_token: (.session_token != null)}'
 ```
 
-## Test web app (local only)
-**http://127.0.0.1:8080**, started with the stack: a small console to try the backend in a browser
-until the iOS app talks to it. Plain HTML + JavaScript in [dev/webapp/](dev/webapp/), no build step:
-edit a file and reload the page.
+## Gateway and the app (local only)
+**http://127.0.0.1:8080**, started with the stack: every API on one address, like the production
+gateway. [dev/gateway/Caddyfile](dev/gateway/Caddyfile) routes `/kratos/*` → Kratos and
+`/api/identity/*`, `/api/tracks/*`, `/api/places/*`, `/api/weather/*` → the services, with rate limits;
+`/health` answers for monitoring. Kratos's public URL is therefore `http://127.0.0.1:8080/kratos/` (port
+4433 still works for curl and the iOS Simulator).
 
-- **Services:** health of Kratos, aret-identity and aret-tracks
-- **Account:** sign up, verify the email with the code from Mailpit, log in, see the session, log out,
-  delete the account
-  (Kratos *browser* flows: cookies + CSRF, like a real web app; the iOS app uses the API flows)
-- **tracks API:** *Get JWT* (Kratos `whoami?tokenize_as=aret`), then `GET /v1/tracks` with it → 200;
-  without a JWT → 401
-- **My tracks:** upload a GPX (try the synthetic `services/tracks/tests/fixtures/sample.gpx`), list your
-  tracks, click one to draw it on the map, download it as GPX
-- **Find tours:** search a place (typos are fine), pick it, see ready-to-walk tours from car parks and
-  villages as cards; only those tours are on the map, and picking one focuses it and opens its detail
-  card: elevation chart (move over it to see the spot on the map), climbs, places along the way, GPX
-- **Map:** the pilot tiles from `aret-tiles.pages.dev` with a first outdoor style (MapLibre GL JS 6), plus
-  the **pre-built routes** (OpenStreetMap hiking relations, aret-app/aret-maps#4, rebuilt weekly) in one
-  colour, the red of CAI waymarks; dashed = incomplete (gaps never joined), CAI numbers along the lines;
-  click a route for its details (difficulty included) and a link to OpenStreetMap; a checkbox hides them.
-  Difficulty isn't shown in colours: a tour's or planned route's overview lists the km of each grade
-- **Requests:** every call the page makes, with its status
-
-The gateway ([dev/gateway/Caddyfile](dev/gateway/Caddyfile)) puts everything on one address, so the
-browser needs no CORS rules: `/kratos/*` → Kratos, `/api/identity/*` and `/api/tracks/*` → the
-services. Kratos's public URL is therefore `http://127.0.0.1:8080/kratos/` (port 4433 still works
-for curl and the iOS Simulator).
-
-**With VS Code Live Server ("Go Live"):** open `dev/webapp/index.html` and click *Go Live*; the page
-reloads on every save. It runs on `http://127.0.0.1:5500` and calls the gateway on `:8080`, which
-allows exactly that origin with cookies. Use `127.0.0.1`, not `localhost`, or the browser treats the
-login cookies as third-party and drops them. The stack must be running (`docker compose up -d`).
-
-**The Flutter app's web dev server** ([aret-app](https://github.com/aret-app/aret-app)) runs on
-`http://127.0.0.1:5600`; the gateway allows that origin with cookies too (and no other).
+The client is **[aret-app](https://github.com/aret-app/aret-app)** (Flutter: web, iOS, Android); its
+README says how to run it against this stack. Its web dev server runs on `http://127.0.0.1:5600`, the one
+origin the gateway allows with cookies (use `127.0.0.1`, not `localhost`, or the browser treats the login
+cookies as third-party and drops them). Kratos's browser pages (`ui_url`, only reached from links in
+emails) point there too. The developer tools in the app's dev build show service health, the session JWT
+and a log of its calls.
 
 ## Login check (session JWTs)
 Services never call Kratos per request ([ADR-0008](https://github.com/aret-app/aret-docs/blob/main/docs/adr/0008-authentication.md)):
@@ -253,11 +231,10 @@ later, with "design your own route".
 
 Route labels: "CAI 126" for CAI trails; other routes by name (e.g. "Fosco Maraini 6"), else their number.
 
-The test console's **Find tours** box uses it: type a place, pick it, and see its tours as cards (time,
-distance, climb, difficulty, routes up and down). **Only the tours are on the map**, numbered from their
-start; pick one to focus it and open its detail card (overview with the km of each difficulty grade; elevation
-chart coloured by steepness, with a hover marker on the map; climbs and descents, places along the way, GPX
-download), and Clear brings the map back. `GET /v1/routes?near=` (the whole network
+The app's map uses it: search a place, pick it, and see its tours in a list and on the map (time,
+distance, climb, difficulty, loop or out and back); tap one, in the list or on the map, for its detail card
+(km of each difficulty grade; elevation chart coloured by steepness that marks the spot on the map; climbs
+and descents, places along the way, GPX download). `GET /v1/routes?near=` (the whole network
 around a place) stays for the later "design your own route" mode.
 
 ### Plan your own route
@@ -293,8 +270,8 @@ Valhalla runs lean, as planned for a 4 GB server (ADR-0019): no Valhalla elevati
 from TINITALY) and a 256 MB tile cache, set by the service's start command in `compose.yaml`. It uses ~60 MB
 for the pilot region.
 
-The test console's **Plan your own route** card adds points from the place search or by clicking the map
-("Pick on the map"), reorders and removes them, and shows the route with the tour detail card.
+The app's **Plan** section adds points from the place search or by tapping the map, reorders and removes
+them, and shows the route with the tour detail card.
 
 ## Weather (aret-weather)
 Rain radar and rain along a route for the region (ADR-0018, #26, #27). Like the maps, the data is **fetched on
@@ -313,8 +290,7 @@ wrong, three safeguards keep Open-Meteo's calls down:
 - **Nothing is fetched twice:** a saved forecast younger than the refresh interval and saved radar frames are
   reused after a restart; at most one radar fetch per 5-minute step.
 
-**Demo mode** (`WEATHER_DEMO=1`) serves **made-up** weather for testing on a dry day, for the console and the
-app alike: two rain cells cross the region every two hours (a thunderstorm with a 30 mm/h core in the north,
+**Demo mode** (`WEATHER_DEMO=1`) serves **made-up** weather for testing on a dry day, for the app: two rain cells cross the region every two hours (a thunderstorm with a 30 mm/h core in the north,
 light rain in the south), and every afternoon rain arrives between 12:00 and 14:00 UTC (later further east),
 with thunderstorms in the northern half. It fetches and saves nothing, and every credit and radar product
 says **DEMO**: never in production.
@@ -356,8 +332,8 @@ in production.
 - The radar frames carry the time weather-svc fetched them (on the 5-minute step); the radar itself runs a few
   minutes behind. Radar-DPC's WMTS only serves the latest picture, which is why we keep the history.
 
-The test console's **Rain radar** toggle animates the last two hours over the map; the tour and planner cards
-show **Rain along the way** for a start time and pace.
+The app's **rain radar** layer animates the last two hours over the map; the tour and planner cards show
+**Rain along the way** for a start time and pace.
 
 ## API contract (OpenAPI)
 [`openapi/aret.json`](openapi/aret.json) is the whole API as clients see it through the gateway (OpenAPI 3.1):
@@ -394,7 +370,7 @@ Every account has a **username**, chosen at registration (ADR-0021): a public na
 between hikers to come, and a second way to log in (email **or** username).
 
 - **Format:** 3–30 lowercase letters, digits, dots and underscores, starting and ending with a letter or
-  digit; reserved words (`admin`, `aret`, `support`, …) refused. The console lowercases as you type.
+  digit; reserved words (`admin`, `aret`, `support`, …) refused. The app lowercases what is typed.
 - **Unique:** it's a Kratos login identifier ([identity schema](dev/kratos/identity.schema.json)), so Kratos
   refuses a taken name.
 - **30-day rules**, checked by identity-svc's web hook before Kratos saves a name (registration and
@@ -410,8 +386,8 @@ Accounts created before usernames existed can still log in by email; Kratos asks
 time they change their profile.
 
 ## Account deletion (GDPR right to erasure)
-`DELETE /v1/account` on aret-identity (aret-backend#13), with a **30-day grace period** (ADR-0020); the test
-console has a **Delete my account** button.
+`DELETE /v1/account` on aret-identity (aret-backend#13), with a **30-day grace period** (ADR-0020); the app's
+account card has a **Delete account** button.
 
 1. Needs a session JWT from a login in the **last 15 minutes** (claim `authenticated_at`, added by
    [jwt-claims.jsonnet](dev/kratos/jwt-claims.jsonnet)); otherwise **403**.
@@ -446,7 +422,7 @@ Nothing is kept after the erasure. Keeping anonymous statistics is an open decis
 ## Account recovery (forgot password)
 Kratos's recovery flow with a one-time code ([dev/kratos/kratos.yml](dev/kratos/kratos.yml), aret-backend#15):
 
-| Step | Browser (test console) | App (API flow, `/self-service/recovery/api`) |
+| Step | Browser (the app's web build) | Phones (API flow, `/self-service/recovery/api`) |
 |---|---|---|
 | 1. Email | `POST recovery?flow=…` `{method: code, email, csrf_token}` → `sent_email` | same, no CSRF token |
 | 2. Code | → `200 passed_challenge`, signed in by cookie; `continue_with: show_settings_ui` | → `200 passed_challenge`; `continue_with: set_ory_session_token` **+** `show_settings_ui` |
