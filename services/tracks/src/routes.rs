@@ -2,7 +2,7 @@
 //! are rejected before the body is read.
 
 use aret_auth::AuthenticatedUser;
-use aret_common::error::ApiError;
+use aret_common::error::{ApiError, ProblemDetails};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -25,6 +25,15 @@ const MAX_PAGE_SIZE: u32 = 100;
 
 /// `POST /v1/tracks`: 201 for a new track, 200 if this user already saved this id (retry),
 /// 409 if another user's track has it.
+#[utoipa::path(post, path = "/v1/tracks", tag = "tracks", security(("bearer" = [])),
+    request_body = NewTrack,
+    responses(
+        (status = 201, description = "Saved", body = TrackSummary),
+        (status = 200, description = "Already saved by this user (a retry)", body = TrackSummary),
+        (status = 400, description = "Invalid track", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Another user's track has this id", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn create_track(
     State(pool): State<PgPool>,
     user: AuthenticatedUser,
@@ -37,7 +46,8 @@ pub async fn create_track(
 }
 
 /// Query string of `POST /v1/tracks/gpx`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct GpxUploadQuery {
     /// Client-generated track id (UUID v7), as for `POST /v1/tracks`: makes uploads idempotent.
     pub id: Uuid,
@@ -47,6 +57,16 @@ pub struct GpxUploadQuery {
 
 /// `POST /v1/tracks/gpx?id=&title=` with a GPX file as the body: same rules and answers as
 /// `POST /v1/tracks`.
+#[utoipa::path(post, path = "/v1/tracks/gpx", tag = "tracks", security(("bearer" = [])),
+    params(GpxUploadQuery),
+    request_body(content = String, content_type = "application/gpx+xml", description = "A GPX 1.1 file"),
+    responses(
+        (status = 201, description = "Saved", body = TrackSummary),
+        (status = 200, description = "Already saved by this user (a retry)", body = TrackSummary),
+        (status = 400, description = "Invalid GPX or track", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Another user's track has this id", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn import_gpx(
     State(pool): State<PgPool>,
     user: AuthenticatedUser,
@@ -65,6 +85,13 @@ pub async fn import_gpx(
 }
 
 /// `GET /v1/tracks/{id}/gpx`: one of the user's tracks as a GPX 1.1 download.
+#[utoipa::path(get, path = "/v1/tracks/{id}/gpx", tag = "tracks", security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Track id")),
+    responses(
+        (status = 200, description = "GPX 1.1 file (attachment)", body = String, content_type = "application/gpx+xml"),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "No such track for this user", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn export_gpx(
     State(pool): State<PgPool>,
     user: AuthenticatedUser,
@@ -114,7 +141,8 @@ async fn save(
 }
 
 /// Query string of `GET /v1/tracks`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListQuery {
     /// Page size, 1 to 100 (default 20).
     pub limit: Option<u32>,
@@ -123,6 +151,13 @@ pub struct ListQuery {
 }
 
 /// `GET /v1/tracks?limit=&cursor=`: the user's tracks, newest first.
+#[utoipa::path(get, path = "/v1/tracks", tag = "tracks", security(("bearer" = [])),
+    params(ListQuery),
+    responses(
+        (status = 200, description = "One page, newest first", body = TrackPage),
+        (status = 400, description = "Invalid cursor", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn list_tracks(
     State(pool): State<PgPool>,
     user: AuthenticatedUser,
@@ -159,6 +194,13 @@ pub async fn list_tracks(
 
 /// `GET /v1/tracks/{id}`: one of the user's tracks with all points; 404 for anything else,
 /// including other users' tracks (no hint that they exist).
+#[utoipa::path(get, path = "/v1/tracks/{id}", tag = "tracks", security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Track id")),
+    responses(
+        (status = 200, description = "The track with all its points", body = TrackDetail),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "No such track for this user", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
 pub async fn get_track(
     State(pool): State<PgPool>,
     user: AuthenticatedUser,

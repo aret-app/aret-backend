@@ -22,6 +22,19 @@ jobs:
   rust:
     uses: aret-app/aret-infra/.github/workflows/rust-ci.yml@main
 
+  # The API contract for the iOS client (aret-backend#5). The rust job's tests fail if
+  # openapi/aret.json and the code disagree, so the published file is always current.
+  openapi:
+    needs: rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openapi
+          path: openapi/aret.json
+          if-no-files-found: error
+
   images:
     needs: rust
     strategy:
