@@ -14,10 +14,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use sqlx::types::Json;
 use time::OffsetDateTime;
 
 /// Environment variable: the catalogue's URL (ending in `/`) or a local folder with the files.
@@ -156,17 +155,16 @@ pub async fn update(pool: &PgPool, source: &Source) -> Result<Update, CatalogueE
         return Ok(Update::Unchanged);
     }
 
-    let routes = read_feature_collection(source, &version.files.routes).await?;
-    let places = read_feature_collection(source, &version.files.places).await?;
+    let routes_json = read_file(source, &version.files.routes).await?;
+    let places_json = read_file(source, &version.files.places).await?;
+    let routes = features(&routes_json, &version.files.routes)?;
+    let places = features(&places_json, &version.files.places)?;
     load(pool, &version, &routes, &places).await?;
     Ok(Update::Loaded(routes.len(), places.len()))
 }
 
-/// Downloads, verifies and parses one gzip GeoJSON file; returns its features.
-async fn read_feature_collection(
-    source: &Source,
-    file: &FileInfo,
-) -> Result<Vec<Value>, CatalogueError> {
+/// Downloads one gzip GeoJSON file, checks its SHA-256 and unpacks it.
+async fn read_file(source: &Source, file: &FileInfo) -> Result<Vec<u8>, CatalogueError> {
     let compressed = source.read(&file.path).await?;
     let digest: String = Sha256::digest(&compressed)
         .iter()
@@ -179,15 +177,22 @@ async fn read_feature_collection(
     flate2::read::GzDecoder::new(compressed.as_slice())
         .read_to_end(&mut json)
         .map_err(|error| CatalogueError::Format(file.path.clone(), error.to_string()))?;
-    let mut collection: Value = serde_json::from_slice(&json)
+    Ok(json)
+}
+
+/// The features of a GeoJSON FeatureCollection, each as its own JSON text: split, not parsed into
+/// a tree, which took ~10 times the file's size in memory (several GB for all of Italy).
+fn features<'json>(
+    json: &'json [u8],
+    file: &FileInfo,
+) -> Result<Vec<&'json RawValue>, CatalogueError> {
+    #[derive(Deserialize)]
+    struct Collection<'json> {
+        #[serde(borrow)]
+        features: Vec<&'json RawValue>,
+    }
+    let Collection { features } = serde_json::from_slice(json)
         .map_err(|error| CatalogueError::Format(file.path.clone(), error.to_string()))?;
-    drop(json);
-    let Some(Value::Array(features)) = collection.get_mut("features").map(Value::take) else {
-        return Err(CatalogueError::Format(
-            file.path.clone(),
-            "no features".to_owned(),
-        ));
-    };
     if features.len() != file.count {
         return Err(CatalogueError::Format(
             file.path.clone(),
@@ -201,12 +206,25 @@ async fn read_feature_collection(
     Ok(features)
 }
 
+/// A JSON array of `features`, for one batch insert.
+fn json_array(features: &[&RawValue]) -> String {
+    let mut array = String::from("[");
+    for (index, feature) in features.iter().enumerate() {
+        if index > 0 {
+            array.push(',');
+        }
+        array.push_str(feature.get());
+    }
+    array.push(']');
+    array
+}
+
 /// Replaces everything with `routes` and `places`, in one transaction.
 async fn load(
     pool: &PgPool,
     version: &Version,
-    routes: &[Value],
-    places: &[Value],
+    routes: &[&RawValue],
+    places: &[&RawValue],
 ) -> Result<(), CatalogueError> {
     let mut transaction = pool.begin().await?;
     sqlx::query("DELETE FROM routes")
@@ -232,9 +250,9 @@ async fn load(
                 (p->>'duration_min')::integer, (p->>'duration_reverse_min')::integer, \
                 NULLIF(p->'profiles', 'null'::jsonb), \
                 ST_SetSRID(ST_Multi(ST_GeomFromGeoJSON(f->'geometry')), 4326) \
-             FROM jsonb_array_elements($1) AS f, LATERAL (SELECT f->'properties' AS p) AS props",
+             FROM jsonb_array_elements($1::jsonb) AS f, LATERAL (SELECT f->'properties' AS p) AS props",
         )
-        .bind(Json(batch))
+        .bind(json_array(batch))
         .execute(&mut *transaction)
         .await?;
     }
@@ -246,10 +264,10 @@ async fn load(
                 (p->>'searchable')::boolean, (p->>'ele')::double precision, p->>'ele_source', \
                 p->>'operator', p->>'capacity', \
                 ST_SetSRID(ST_GeomFromGeoJSON(f->'geometry'), 4326) \
-             FROM jsonb_array_elements($1) AS f, LATERAL (SELECT f->'properties' AS p) AS props \
+             FROM jsonb_array_elements($1::jsonb) AS f, LATERAL (SELECT f->'properties' AS p) AS props \
              WHERE p->>'kind' IS DISTINCT FROM 'water'",
         )
-        .bind(Json(batch))
+        .bind(json_array(batch))
         .execute(&mut *transaction)
         .await?;
     }
@@ -281,5 +299,42 @@ pub async fn run_updates(pool: PgPool, source: Source, interval: Duration) {
             Err(error) => tracing::warn!(%error, "catalogue update failed; keeping the loaded one"),
         }
         tokio::time::sleep(interval).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(count: usize) -> FileInfo {
+        FileInfo {
+            path: "routes.geojson.gz".to_owned(),
+            count,
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn splits_features_and_rejoins_them_for_a_batch() {
+        let json = br#"{"type":"FeatureCollection","license":"ODbL-1.0","features":[
+            {"type":"Feature","properties":{"name":"Sentiero \"Alto\"","osm_id":1}},
+            {"type":"Feature","properties":{"osm_id":2},"geometry":null}]}"#;
+        let features = features(json, &file(2)).expect("two features");
+        assert_eq!(features.len(), 2);
+        assert!(features[0].get().contains(r#""name":"Sentiero \"Alto\"""#));
+
+        let batch: serde_json::Value = serde_json::from_str(&json_array(&features)).expect("JSON");
+        assert_eq!(batch[1]["properties"]["osm_id"], 2);
+        assert_eq!(json_array(&[]), "[]");
+    }
+
+    #[test]
+    fn refuses_a_count_that_differs_from_version_json() {
+        let json = br#"{"features":[{"type":"Feature"}]}"#;
+        assert!(matches!(
+            features(json, &file(2)),
+            Err(CatalogueError::Format(..))
+        ));
+        assert!(features(br#"{"type":"FeatureCollection"}"#, &file(0)).is_err());
     }
 }
