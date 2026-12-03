@@ -147,13 +147,25 @@ impl Reach {
 impl Network {
     /// Builds the network from the catalogue's routes.
     pub fn build(routes: &[RouteInput]) -> Self {
-        let key = |(lon, lat): (f64, f64)| ((lon * 1e6).round() as i64, (lat * 1e6).round() as i64);
+        // A point as whole micro-degrees: fits 32 bits (±180,000,000), half the size of i64 keys
+        type Key = (i32, i32);
+        let key = |(lon, lat): (f64, f64)| -> Key {
+            ((lon * 1e6).round() as i32, (lat * 1e6).round() as i32)
+        };
 
         // A point is a node where paths branch (its distinct neighbours aren't exactly two: a
         // junction, a crossing) or where a line ends. Points that routes merely share along the
-        // same path have the same two neighbours and stay inside an edge.
-        let mut neighbours: HashMap<(i64, i64), Vec<(i64, i64)>> = HashMap::new();
-        let mut ends: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
+        // same path have the same two neighbours and stay inside an edge. Every point of every
+        // route has an entry, so it holds just what that rule needs: the first two distinct
+        // neighbours and whether there are more, not a list per point.
+        #[derive(Default)]
+        struct Neighbours {
+            first: Option<Key>,
+            second: Option<Key>,
+            more: bool,
+        }
+        let mut neighbours: HashMap<Key, Neighbours> = HashMap::new();
+        let mut ends: std::collections::HashSet<Key> = std::collections::HashSet::new();
         for route in routes {
             for line in &route.lines {
                 if let (Some(&first), Some(&last)) = (line.first(), line.last()) {
@@ -163,9 +175,13 @@ impl Network {
                 for pair in line.windows(2) {
                     let (a, b) = (key(pair[0]), key(pair[1]));
                     for (from, to) in [(a, b), (b, a)] {
-                        let list = neighbours.entry(from).or_default();
-                        if !list.contains(&to) {
-                            list.push(to);
+                        let seen = neighbours.entry(from).or_default();
+                        if seen.first.is_none() {
+                            seen.first = Some(to);
+                        } else if seen.first != Some(to) && seen.second.is_none() {
+                            seen.second = Some(to);
+                        } else if seen.first != Some(to) && seen.second != Some(to) {
+                            seen.more = true;
                         }
                     }
                 }
@@ -173,10 +189,13 @@ impl Network {
         }
         let is_junction = |point: (f64, f64)| {
             let k = key(point);
-            ends.contains(&k) || neighbours.get(&k).is_none_or(|list| list.len() != 2)
+            ends.contains(&k)
+                || neighbours
+                    .get(&k)
+                    .is_none_or(|seen| seen.second.is_none() || seen.more)
         };
         let mut network = Self::default();
-        let mut node_ids: HashMap<(i64, i64), usize> = HashMap::new();
+        let mut node_ids: HashMap<Key, usize> = HashMap::new();
         let mut node = |network: &mut Self, point: (f64, f64)| -> usize {
             *node_ids.entry(key(point)).or_insert_with(|| {
                 network.nodes.push(point);
@@ -187,7 +206,7 @@ impl Network {
         // The same stretch shared by several routes becomes one edge listing them all. "Same"
         // means the same two nodes and the same path between them: the point next to the
         // lower-numbered node (two different paths can have the same length)
-        type EdgeKey = (usize, usize, (i64, i64));
+        type EdgeKey = (usize, usize, Key);
         let mut edge_ids: HashMap<EdgeKey, usize> = HashMap::new();
 
         for route in routes {
