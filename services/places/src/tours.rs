@@ -247,7 +247,7 @@ fn leg(network: &Network, reach: &Reach, start: usize) -> Option<Leg> {
     let target = reach.target;
     let e = &network.edges[target.edge];
     let (from_a, from_b) = network::split_edge(e, target.distance_m);
-    let along = cumulative(&e.line);
+    let along = network::cumulative(&e.line);
     let (part, mut line): (Part, Vec<(f64, f64)>) = if node == e.a {
         let points = e
             .line
@@ -271,16 +271,6 @@ fn leg(network: &Network, reach: &Reach, start: usize) -> Option<Leg> {
     line.push(target.point);
     builder.add_part(&line, &part, target.edge, network);
     builder.finish()
-}
-
-fn cumulative(line: &[(f64, f64)]) -> Vec<f64> {
-    let mut total = 0.0;
-    let mut out = vec![0.0];
-    for pair in line.windows(2) {
-        total += network::distance(pair[0], pair[1]);
-        out.push(total);
-    }
-    out
 }
 
 #[derive(Default)]

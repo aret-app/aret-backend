@@ -8,6 +8,7 @@
 //!   failed)
 //! - erases the accounts whose grace period has ended ([`erase_due`], ADR-0020)
 //! - deletes from Kratos any erased account still there (the first attempt failed)
+//! - forgets erased accounts' usernames once their 30-day reservation is over
 //! - warns about erased accounts whose purge some service hasn't confirmed
 
 use std::time::Duration;
@@ -235,7 +236,10 @@ pub async fn catch_up_once(pool: &PgPool, kratos: &KratosAdmin) -> Result<Vec<Uu
         let ids: Vec<Uuid> = listed.iter().map(|&(id, _)| id).collect();
         new_ids.extend(users::record(pool, &ids).await?);
         for (id, username) in &listed {
-            if let Some(name) = username {
+            // An erased account still in Kratos (its removal failed) must not get its name back
+            if let Some(name) = username
+                && !users::is_erased(pool, *id).await?
+            {
                 crate::usernames::record(pool, *id, name).await?;
             }
         }
@@ -323,6 +327,9 @@ pub async fn run_catch_up(pool: PgPool, kratos: KratosAdmin, interval: Duration)
             Err(error) => {
                 tracing::warn!(%error, "removing deleted accounts from Kratos failed; retrying later")
             }
+        }
+        if let Err(error) = crate::usernames::forget_erased(&pool).await {
+            tracing::warn!(%error, "forgetting erased accounts' usernames failed; retrying later");
         }
         match users::overdue_purges(&pool, PURGE_WARN_AFTER).await {
             Ok(overdue) => {

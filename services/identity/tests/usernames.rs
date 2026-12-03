@@ -93,6 +93,17 @@ async fn changes_once_a_month_and_reserves_released_names() {
         check(None, "bianca").await.expect("check"),
         Some(Refusal::RecentlyReleased)
     );
+
+    // Once the reservation is over, an erased account's names are forgotten; others' are kept
+    assert_eq!(usernames::forget_erased(pool).await.expect("forget"), 0);
+    age_history(pool, a).await;
+    age_history(pool, b).await;
+    assert_eq!(usernames::forget_erased(pool).await.expect("forget"), 1);
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT user_id FROM usernames")
+        .fetch_all(pool)
+        .await
+        .expect("usernames");
+    assert_eq!(left, vec![a]);
     db.drop_database().await;
 }
 

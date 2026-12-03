@@ -168,10 +168,16 @@ pub async fn route_rain(
     }
     if request
         .length_m
-        .is_some_and(|metres| !(1.0..=500_000.0).contains(&metres))
+        .is_some_and(|metres| !(1.0..=route::MAX_LENGTH_M).contains(&metres))
     {
         return Err(ApiError::bad_request(
             "length_m must be between 1 and 500000",
+        ));
+    }
+    // Far-off starts can't have a forecast, and near the year 9999 the arrival times overflow
+    if (request.start - OffsetDateTime::now_utc()).abs() > time::Duration::days(366) {
+        return Err(ApiError::bad_request(
+            "start must be within a year from now",
         ));
     }
     let grid = grid(&state)?;

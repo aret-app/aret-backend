@@ -101,15 +101,16 @@ pub struct RadarCache {
 }
 
 impl RadarCache {
-    /// Adds a frame, replacing one with the same time and dropping the oldest beyond
-    /// [`FRAMES_KEPT`].
+    /// Adds a frame, replacing one with the same time and dropping those more than two hours
+    /// older than the newest ([`FRAMES_KEPT`] steps), also after a gap in the fetches.
     pub fn push(&self, frame: Frame) {
         let mut frames = self.frames.write().expect("radar lock poisoned");
         frames.retain(|old| old.time != frame.time);
         frames.push_back(frame);
         frames.make_contiguous().sort_by_key(|f| f.time);
-        while frames.len() > FRAMES_KEPT {
-            frames.pop_front();
+        if let Some(newest) = frames.back().map(|f| f.time) {
+            let oldest = newest - STEP * (FRAMES_KEPT as u32 - 1);
+            frames.retain(|f| f.time >= oldest);
         }
     }
 
@@ -326,5 +327,9 @@ mod tests {
         );
         assert!(!cache.is_stale(datetime!(2026-12-01 12:30 UTC)));
         assert!(cache.is_stale(datetime!(2026-12-01 12:46 UTC)));
+
+        // After four hours without fetches, the old frames aren't the animation any more
+        cache.push(frame(start + time::Duration::minutes(5 * 29 + 240)));
+        assert_eq!(cache.times().len(), 1);
     }
 }

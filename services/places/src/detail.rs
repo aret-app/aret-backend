@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use crate::network::distance;
+use crate::network::{cumulative, distance, elevation_at};
 use crate::tours::{Graded, Tour};
 
 /// Distance between profile samples, in metres.
@@ -347,18 +347,11 @@ pub fn waypoints(samples: &[Sample], landmarks: &Landmarks) -> Vec<Waypoint> {
     found
 }
 
-fn cumulative(line: &[(f64, f64)]) -> Vec<f64> {
-    let mut total = 0.0;
-    let mut out = vec![0.0];
-    for pair in line.windows(2) {
-        total += distance(pair[0], pair[1]);
-        out.push(total);
-    }
-    out
-}
-
 fn position_at(line: &[(f64, f64)], along: &[f64], at: f64) -> Option<(f64, f64)> {
-    let after = along.iter().position(|&d| d >= at)?;
+    let after = along.partition_point(|&d| d < at);
+    if after == along.len() {
+        return None;
+    }
     if after == 0 {
         return line.first().copied();
     }
@@ -366,20 +359,6 @@ fn position_at(line: &[(f64, f64)], along: &[f64], at: f64) -> Option<(f64, f64)
     let t = if d1 > d0 { (at - d0) / (d1 - d0) } else { 0.0 };
     let (a, b) = (line[after - 1], line[after]);
     Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t))
-}
-
-fn elevation_at(profile: &[(f64, f64)], at: f64) -> Option<f64> {
-    let last = profile.last()?;
-    if at >= last.0 {
-        return Some(last.1);
-    }
-    let after = profile.iter().position(|&(d, _)| d >= at)?;
-    if after == 0 {
-        return Some(profile[0].1);
-    }
-    let ((d0, e0), (d1, e1)) = (profile[after - 1], profile[after]);
-    let t = if d1 > d0 { (at - d0) / (d1 - d0) } else { 0.0 };
-    Some(e0 + (e1 - e0) * t)
 }
 
 #[cfg(test)]
