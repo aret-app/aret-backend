@@ -288,17 +288,12 @@ async fn load(
     Ok(())
 }
 
-/// Checks for a new catalogue now and then every `interval`, forever.
-pub async fn run_updates(pool: PgPool, source: Source, interval: Duration) {
-    loop {
-        match update(&pool, &source).await {
-            Ok(Update::Loaded(routes, places)) => {
-                tracing::info!(routes, places, "catalogue loaded");
-            }
-            Ok(Update::Unchanged) => tracing::debug!("catalogue unchanged"),
-            Err(error) => tracing::warn!(%error, "catalogue update failed; keeping the loaded one"),
-        }
-        tokio::time::sleep(interval).await;
+/// Loads a new catalogue if there is one, and logs the outcome; on failure the loaded one stays.
+pub async fn check_for_update(pool: &PgPool, source: &Source) {
+    match update(pool, source).await {
+        Ok(Update::Loaded(routes, places)) => tracing::info!(routes, places, "catalogue loaded"),
+        Ok(Update::Unchanged) => tracing::debug!("catalogue unchanged"),
+        Err(error) => tracing::warn!(%error, "catalogue update failed; keeping the loaded one"),
     }
 }
 
