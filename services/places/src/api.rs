@@ -873,8 +873,8 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
     use futures_util::TryStreamExt;
 
     let fetched = std::time::Instant::now();
-    // One route at a time, converted at once: reading every route's JSON first was most of the
-    // memory peak while the network is built (~200 of 326 MB for the pilot region)
+    // One route at a time, converted at once: reading every route's JSON first made the memory
+    // peak while the network is built many times what the network itself needs
     let mut routes: Vec<RouteInput> = Vec::new();
     let mut rows = sqlx::query_as::<_, RouteRow>(
         "SELECT osm_id, name, ref, coalesce(cai, false), difficulty, ST_AsGeoJSON(geom, 7)::jsonb, profiles \
