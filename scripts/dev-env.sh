@@ -76,9 +76,13 @@ for name, key in (("private", private_key), ("public", public_key)):
     path = f"dev/secrets/jwks.{name}.json"
     with open(path, "w") as file:
         json.dump({"keys": [key]}, file, indent=2)
-    os.chmod(path, 0o600 if name == "private" else 0o644)
 PYTHON
   echo "✓ created dev/secrets/jwks.private.json (Kratos) and jwks.public.json (services)"
 fi
+# The folder keeps the key private (700: only you); the file itself must be readable by Kratos's own
+# user inside its container. A 600 file worked only on macOS, whose Docker loosens permissions; on
+# Linux Kratos couldn't sign session JWTs. Also repairs keys made by older versions of this script.
+chmod 700 dev/secrets
+chmod 644 dev/secrets/jwks.private.json dev/secrets/jwks.public.json
 
 echo "Next: docker compose up -d"
