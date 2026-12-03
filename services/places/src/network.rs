@@ -118,16 +118,30 @@ pub struct Step {
     pub forward: bool,
 }
 
-/// Effort from every reachable node to the target, and the next step from each towards it.
+/// Effort from every node reached within the time limit to the target, and the next step from each
+/// towards it. Only reached nodes are stored: a search covers a few hours' walk, so its memory stays
+/// small however big the network (all of Italy) is, and many searches can run at once.
 #[derive(Debug, Clone)]
 pub struct Reach {
-    /// Hours from the node to the target; infinite if unreachable.
-    pub hours: Vec<f64>,
-    /// First step from the node towards the target (`None` at the target's neighbours, whose
-    /// last stretch is the partial edge to the target).
-    pub next: Vec<Option<Step>>,
+    /// Per reached node: hours to the target, and the first step towards it (`None` at the target's
+    /// neighbours, whose last stretch is the partial edge to the target).
+    reached: HashMap<usize, (f64, Option<Step>)>,
     /// Where the target is on the network.
     pub target: Snap,
+}
+
+impl Reach {
+    /// Hours from `node` to the target; infinite if not reached within the limit.
+    pub fn hours(&self, node: usize) -> f64 {
+        self.reached
+            .get(&node)
+            .map_or(f64::INFINITY, |&(hours, _)| hours)
+    }
+
+    /// First step from `node` towards the target.
+    pub fn next(&self, node: usize) -> Option<Step> {
+        self.reached.get(&node).and_then(|&(_, step)| step)
+    }
 }
 
 impl Network {
@@ -291,8 +305,10 @@ impl Network {
     /// Effort from every node to `target`, up to `max_hours`; edges in `penalised` cost
     /// `penalty` times more (to find a different way back).
     pub fn reach(&self, target: Snap, max_hours: f64, penalised: &[usize], penalty: f64) -> Reach {
-        let mut hours = vec![f64::INFINITY; self.nodes.len()];
-        let mut next: Vec<Option<Step>> = vec![None; self.nodes.len()];
+        let mut reach = Reach {
+            reached: HashMap::new(),
+            target,
+        };
         let mut queue = BinaryHeap::new();
         let edge = &self.edges[target.edge];
         // Partial stretches of the target's edge: from `a` up to the target, from `b` back to it
@@ -304,13 +320,13 @@ impl Network {
                 } else {
                     1.0
                 };
-            if cost < hours[node] {
-                hours[node] = cost;
+            if cost < reach.hours(node) {
+                reach.reached.insert(node, (cost, None));
                 queue.push(Entry { hours: cost, node });
             }
         }
         while let Some(Entry { hours: at, node }) = queue.pop() {
-            if at > hours[node] || at > max_hours {
+            if at > reach.hours(node) || at > max_hours {
                 continue;
             }
             for &(edge_id, node_is_a) in &self.adjacency[node] {
@@ -327,12 +343,12 @@ impl Network {
                     1.0
                 };
                 let cost = at + edge.hours(forward) * factor;
-                if cost < hours[other] {
-                    hours[other] = cost;
-                    next[other] = Some(Step {
+                if cost < reach.hours(other) {
+                    let step = Step {
                         edge: edge_id,
                         forward,
-                    });
+                    };
+                    reach.reached.insert(other, (cost, Some(step)));
                     queue.push(Entry {
                         hours: cost,
                         node: other,
@@ -340,22 +356,18 @@ impl Network {
                 }
             }
         }
-        Reach {
-            hours,
-            next,
-            target,
-        }
+        reach
     }
 
     /// The path from `start` to the target as steps, then the final partial stretch.
     pub fn path(&self, reach: &Reach, start: usize) -> Option<Vec<Step>> {
-        if !reach.hours[start].is_finite() {
+        if !reach.hours(start).is_finite() {
             return None;
         }
         let mut steps = Vec::new();
         let mut node = start;
         let target_edge = &self.edges[reach.target.edge];
-        while let Some(step) = reach.next[node] {
+        while let Some(step) = reach.next(node) {
             steps.push(step);
             let edge = &self.edges[step.edge];
             node = if step.forward { edge.b } else { edge.a };
@@ -670,7 +682,7 @@ pub mod tests {
             .iter()
             .position(|&p| p == (10.3, 44.0))
             .expect("node");
-        assert!(reach.hours[village].is_finite());
+        assert!(reach.hours(village).is_finite());
         let steps = network.path(&reach, village).expect("a path");
         assert_eq!(
             steps.len(),

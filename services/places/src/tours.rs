@@ -156,11 +156,12 @@ pub fn tours(
 
     let mut candidates: Vec<&Access> = starts
         .iter()
-        .filter(|start| reach.hours[start.node].is_finite())
+        .filter(|start| reach.hours(start.node).is_finite())
         .collect();
     candidates.sort_by(|a, b| {
-        reach.hours[a.node]
-            .total_cmp(&reach.hours[b.node])
+        reach
+            .hours(a.node)
+            .total_cmp(&reach.hours(b.node))
             .then(a.kind.rank().cmp(&b.kind.rank()))
     });
 
