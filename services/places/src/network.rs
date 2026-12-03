@@ -157,8 +157,7 @@ impl Network {
         // junction, a crossing) or where a line ends. Points that routes merely share along the
         // same path have the same two neighbours and stay inside an edge. Every point of every
         // route has an entry, so it holds just what that rule needs: the first two distinct
-        // neighbours and whether there are more (no list per point: that was most of the memory
-        // used while building).
+        // neighbours and whether there are more, not a list per point.
         #[derive(Default)]
         struct Neighbours {
             first: Option<Key>,
