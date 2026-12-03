@@ -833,19 +833,16 @@ const CAR_PARK_REACH_M: f64 = 300.0;
 const VILLAGE_REACH_M: f64 = 800.0;
 
 impl TourCache {
-    /// Keeps the network built for the loaded catalogue: checks every `interval` (cheap when it's
-    /// current), so the ~10 s build after a new catalogue never falls on a user's request.
-    pub async fn keep_warm(&self, pool: PgPool, interval: std::time::Duration) {
-        loop {
-            let loaded: Option<bool> = sqlx::query_scalar("SELECT true FROM catalogue")
-                .fetch_optional(&pool)
-                .await
-                .ok()
-                .flatten();
-            if loaded.is_some() && self.get(&pool).await.is_err() {
-                tracing::warn!("building the trail network failed; retrying later");
-            }
-            tokio::time::sleep(interval).await;
+    /// Builds the network for the loaded catalogue if it isn't built yet (cheap when it's current),
+    /// so the build after a new catalogue never falls on a user's request.
+    pub async fn warm(&self, pool: &PgPool) {
+        let loaded: Option<bool> = sqlx::query_scalar("SELECT true FROM catalogue")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        if loaded.is_some() && self.get(pool).await.is_err() {
+            tracing::warn!("building the trail network failed; a search will retry");
         }
     }
 
