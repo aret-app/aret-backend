@@ -17,6 +17,8 @@ use crate::schema::{RouteMoment, RouteSample};
 pub const SAMPLE_STEP_M: f64 = 500.0;
 /// Most points accepted.
 pub const MAX_POINTS: usize = 20_000;
+/// Longest route accepted, metres: bounds the samples (one every 500 m) a request can ask for.
+pub const MAX_LENGTH_M: f64 = 500_000.0;
 /// Accepted pace factors.
 pub const PACE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 /// Rain counts as likely from this chance on, percent.
@@ -46,7 +48,8 @@ pub fn parse_points(raw: &[Vec<f64>]) -> Result<Vec<Point>, String> {
     if !(2..=MAX_POINTS).contains(&raw.len()) {
         return Err(format!("a route needs between 2 and {MAX_POINTS} points"));
     }
-    raw.iter()
+    let points: Vec<Point> = raw
+        .iter()
         .enumerate()
         .map(|(index, values)| {
             let point = match values[..] {
@@ -75,7 +78,17 @@ pub fn parse_points(raw: &[Vec<f64>]) -> Result<Vec<Point>, String> {
                 Err(format!("point {index} is out of range"))
             }
         })
-        .collect()
+        .collect::<Result<Vec<Point>, String>>()?;
+    if timeline(&points)
+        .last()
+        .is_some_and(|&(metres, _)| metres > MAX_LENGTH_M)
+    {
+        return Err(format!(
+            "a route can be at most {} km long",
+            MAX_LENGTH_M / 1000.0
+        ));
+    }
+    Ok(points)
 }
 
 /// DIN 33466: the longer of the horizontal and vertical times plus half the shorter, hours.
@@ -348,5 +361,10 @@ mod tests {
         assert!(parse_points(&[vec![10.0, 44.0], vec![10.0]]).is_err());
         assert!(parse_points(&[vec![10.0, 44.0], vec![10.0, 95.0]]).is_err());
         assert!(parse_points(&[vec![10.0, 44.0, 900.0], vec![10.1, 44.0]]).is_ok());
+        // Few points, but each hop half the globe: would ask for millions of samples
+        let zigzag: Vec<Vec<f64>> = (0..20)
+            .map(|i| vec![f64::from(i % 2) * 180.0, 0.0])
+            .collect();
+        assert!(parse_points(&zigzag).is_err());
     }
 }

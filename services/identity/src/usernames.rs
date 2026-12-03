@@ -178,6 +178,19 @@ pub async fn release_current(
     Ok(())
 }
 
+/// Deletes the usernames of erased accounts once nobody needs them reserved any more: an erased
+/// account keeps ids and times only. Returns how many were deleted.
+pub async fn forget_erased(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query(
+        "DELETE FROM usernames WHERE released_at < now() - $1 * interval '1 second' \
+           AND user_id IN (SELECT id FROM users WHERE deleted_at IS NOT NULL)",
+    )
+    .bind(RESERVED_FOR.as_secs_f64())
+    .execute(pool)
+    .await?;
+    Ok(deleted.rows_affected())
+}
+
 /// `user`'s current username, if recorded.
 pub async fn current(pool: &PgPool, user: Uuid) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT name FROM usernames WHERE user_id = $1 AND released_at IS NULL")

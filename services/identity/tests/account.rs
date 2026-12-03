@@ -8,8 +8,8 @@ use aret_auth::testing::{TestKeys, kratos_claims};
 use aret_events::Service;
 use aret_identity::AppState;
 use aret_identity::kratos::{self, KratosAdmin};
-use aret_identity::users;
 use aret_identity::webhook::WebhookSecret;
+use aret_identity::{usernames, users};
 use aret_testing::TestDb;
 use axum::Router;
 use axum::body::Body;
@@ -60,7 +60,11 @@ async fn fake_kratos(state: Arc<FakeKratosState>) -> String {
                 .collect(),
             None => state.identities.lock().expect("not poisoned").clone(),
         };
-        axum::Json(ids.iter().map(|id| json!({ "id": id })).collect())
+        let identity = |id: &Uuid| {
+            let username = format!("u{}", &id.simple().to_string()[..8]);
+            json!({ "id": id, "traits": { "username": username } })
+        };
+        axum::Json(ids.iter().map(identity).collect())
     }
     async fn remove(State(state): State<Arc<FakeKratosState>>, Path(id): Path<Uuid>) -> StatusCode {
         if state.is_broken() {
@@ -382,6 +386,11 @@ async fn retries_kratos_and_never_announces_the_account_again() {
             .is_empty()
     );
     assert_eq!(events(&db.pool, "aret.user.created").await.len(), 1);
+    assert_eq!(
+        usernames::current(&db.pool, user).await.expect("username"),
+        None,
+        "an erased account doesn't get its username back"
+    );
 
     // Kratos is back: the catch-up loop finishes the removal
     *api.kratos.broken.lock().expect("not poisoned") = false;

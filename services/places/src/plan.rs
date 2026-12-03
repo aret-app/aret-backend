@@ -29,7 +29,7 @@ use sqlx::PgPool;
 
 use crate::api::TourCache;
 use crate::detail::Track;
-use crate::network::distance;
+use crate::network::{cumulative, distance};
 use crate::schema::{LineString, PlanAnswer, PlannedRoute};
 use crate::terrain::Terrain;
 use crate::tours::Graded;
@@ -491,16 +491,6 @@ fn not_configured() -> ApiError {
         StatusCode::SERVICE_UNAVAILABLE,
         "route planning is not set up on this server",
     )
-}
-
-fn cumulative(line: &[(f64, f64)]) -> Vec<f64> {
-    let mut total = 0.0;
-    let mut out = vec![0.0];
-    for pair in line.windows(2) {
-        total += distance(pair[0], pair[1]);
-        out.push(total);
-    }
-    out
 }
 
 /// The line with extra points so no two are more than `step` metres apart.

@@ -214,6 +214,7 @@ pub async fn routes_near(
     let data = data_info(&pool).await?;
     let radius = query
         .radius_m
+        .filter(|metres| metres.is_finite())
         .unwrap_or(DEFAULT_RADIUS_M)
         .clamp(REACH_M, MAX_RADIUS_M);
     let (point, place) = match (&query.near, query.lat, query.lon) {

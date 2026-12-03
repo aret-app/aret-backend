@@ -179,9 +179,10 @@ async fn read_feature_collection(
     flate2::read::GzDecoder::new(compressed.as_slice())
         .read_to_end(&mut json)
         .map_err(|error| CatalogueError::Format(file.path.clone(), error.to_string()))?;
-    let collection: Value = serde_json::from_slice(&json)
+    let mut collection: Value = serde_json::from_slice(&json)
         .map_err(|error| CatalogueError::Format(file.path.clone(), error.to_string()))?;
-    let Some(Value::Array(features)) = collection.get("features").cloned() else {
+    drop(json);
+    let Some(Value::Array(features)) = collection.get_mut("features").map(Value::take) else {
         return Err(CatalogueError::Format(
             file.path.clone(),
             "no features".to_owned(),

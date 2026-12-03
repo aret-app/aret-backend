@@ -460,7 +460,8 @@ pub fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
     Haversine.distance(Point::from(a), Point::from(b))
 }
 
-fn cumulative(line: &[(f64, f64)]) -> Vec<f64> {
+/// Distance from the start of `line` at each of its points, metres.
+pub(crate) fn cumulative(line: &[(f64, f64)]) -> Vec<f64> {
     let mut total = 0.0;
     let mut out = vec![0.0];
     for pair in line.windows(2) {
@@ -488,12 +489,14 @@ fn slice_profile(profile: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> 
     out
 }
 
-fn elevation_at(profile: &[(f64, f64)], distance: f64) -> Option<f64> {
+/// Elevation at `distance` along a (distance, elevation) profile, interpolated; binary search, as
+/// callers sample long profiles many times.
+pub(crate) fn elevation_at(profile: &[(f64, f64)], distance: f64) -> Option<f64> {
     let last = profile.last()?;
     if distance >= last.0 {
         return Some(last.1);
     }
-    let after = profile.iter().position(|&(d, _)| d >= distance)?;
+    let after = profile.partition_point(|&(d, _)| d < distance);
     if after == 0 {
         return Some(profile[0].1);
     }

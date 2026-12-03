@@ -23,8 +23,9 @@ const CACHED: usize = 48;
 
 /// Heights of one tile, row by row from the north-west corner, in metres.
 type Heights = Arc<Vec<f32>>;
-/// Cached tiles, and the order they came in (oldest first, dropped first).
-type Cache = (HashMap<(u32, u32), Heights>, VecDeque<(u32, u32)>);
+/// Cached tiles (`None`: no such tile, so a route off the map doesn't fetch it at every point),
+/// and the order they came in (oldest first, dropped first).
+type Cache = (HashMap<(u32, u32), Option<Heights>>, VecDeque<(u32, u32)>);
 
 /// Reading the terrain failed.
 #[must_use]
@@ -93,23 +94,27 @@ impl Terrain {
 
     async fn tile(&self, key: (u32, u32)) -> Result<Option<Heights>, TerrainError> {
         if let Some(found) = self.cache.lock().await.0.get(&key) {
-            return Ok(Some(Arc::clone(found)));
+            return Ok(found.clone());
         }
-        let Some(bytes) = self.read(key).await? else {
-            return Ok(None);
+        let heights: Option<Heights> = match self.read(key).await? {
+            Some(bytes) => {
+                let name = format!("{ZOOM}/{}/{}.png", key.0, key.1);
+                Some(Arc::new(
+                    decode(&bytes).map_err(|e| TerrainError::Format(name, e))?,
+                ))
+            }
+            None => None,
         };
-        let name = format!("{ZOOM}/{}/{}.png", key.0, key.1);
-        let heights: Heights = Arc::new(decode(&bytes).map_err(|e| TerrainError::Format(name, e))?);
         let mut cache = self.cache.lock().await;
         let (tiles, order) = &mut *cache;
-        tiles.insert(key, Arc::clone(&heights));
+        tiles.insert(key, heights.clone());
         order.push_back(key);
         while order.len() > CACHED {
             if let Some(old) = order.pop_front() {
                 tiles.remove(&old);
             }
         }
-        Ok(Some(heights))
+        Ok(heights)
     }
 
     async fn read(&self, (x, y): (u32, u32)) -> Result<Option<Vec<u8>>, TerrainError> {
