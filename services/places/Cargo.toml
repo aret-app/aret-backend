@@ -23,6 +23,7 @@ serde_json.workspace = true
 utoipa.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+futures-util.workspace = true   # stream the routes when building the network
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true

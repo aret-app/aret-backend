@@ -123,6 +123,7 @@ dependencies = [
  "aret-testing",
  "axum",
  "flate2",
+ "futures-util",
  "geo",
  "geo-types",
  "gpx",

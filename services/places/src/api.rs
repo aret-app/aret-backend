@@ -870,14 +870,22 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
     use crate::network::{Network, RouteInput};
     use crate::tours::{Access, AccessKind};
 
+    use futures_util::TryStreamExt;
+
     let fetched = std::time::Instant::now();
-    let rows: Vec<RouteRow> = sqlx::query_as(
+    // One route at a time, converted at once: reading every route's JSON first was most of the
+    // memory peak while the network is built (~200 of 326 MB for the pilot region)
+    let mut routes: Vec<RouteInput> = Vec::new();
+    let mut rows = sqlx::query_as::<_, RouteRow>(
         "SELECT osm_id, name, ref, coalesce(cai, false), difficulty, ST_AsGeoJSON(geom, 7)::jsonb, profiles \
          FROM routes \
          WHERE profiles IS NOT NULL",
     )
-    .fetch_all(pool)
-    .await?;
+    .fetch(pool);
+    while let Some(row) = rows.try_next().await? {
+        routes.extend(route_input(row));
+    }
+    drop(rows);
     let places: Vec<(String, Option<String>, String, f64, f64)> = sqlx::query_as(
         "SELECT id, name, kind, ST_X(geom), ST_Y(geom) FROM places \
          WHERE kind = 'trailhead' OR (kind IN ('settlement', 'peak', 'pass', 'hut') AND searchable)",
@@ -898,38 +906,6 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
     );
     let loaded = std::time::Instant::now();
     let index = tokio::task::spawn_blocking(move || {
-        let routes: Vec<RouteInput> = rows
-            .into_iter()
-            .filter_map(
-                |(osm_id, name, reference, cai, difficulty, geometry, profiles)| {
-                    let lines: Vec<Vec<(f64, f64)>> = geometry["coordinates"]
-                        .as_array()?
-                        .iter()
-                        .map(pairs)
-                        .collect::<Option<_>>()?;
-                    let profiles: Vec<Vec<(f64, f64)>> = profiles?
-                        .as_array()?
-                        .iter()
-                        .map(pairs)
-                        .collect::<Option<_>>()?;
-                    // "CAI 126" only for CAI trails; another network's number alone says
-                    // little ("FM6"), so its name comes first
-                    let label = match (&reference, &name) {
-                        (Some(r), _) if cai => format!("CAI {r}"),
-                        (_, Some(n)) => n.clone(),
-                        (Some(r), None) => r.clone(),
-                        (None, None) => format!("route {osm_id}"),
-                    };
-                    Some(RouteInput {
-                        osm_id,
-                        label,
-                        difficulty,
-                        lines,
-                        profiles,
-                    })
-                },
-            )
-            .collect();
         let built = std::time::Instant::now();
         let network = Network::build(&routes);
         tracing::info!(
@@ -1036,6 +1012,37 @@ type RouteRow = (
 );
 
 /// `[[a, b], …]` as pairs, or `None` if malformed.
+/// A route row as the network's input: its lines, its elevation profiles and a label.
+fn route_input(
+    (osm_id, name, reference, cai, difficulty, geometry, profiles): RouteRow,
+) -> Option<crate::network::RouteInput> {
+    let lines: Vec<Vec<(f64, f64)>> = geometry["coordinates"]
+        .as_array()?
+        .iter()
+        .map(pairs)
+        .collect::<Option<_>>()?;
+    let profiles: Vec<Vec<(f64, f64)>> = profiles?
+        .as_array()?
+        .iter()
+        .map(pairs)
+        .collect::<Option<_>>()?;
+    // "CAI 126" only for CAI trails; another network's number alone says little ("FM6"), so its
+    // name comes first
+    let label = match (&reference, &name) {
+        (Some(r), _) if cai => format!("CAI {r}"),
+        (_, Some(n)) => n.clone(),
+        (Some(r), None) => r.clone(),
+        (None, None) => format!("route {osm_id}"),
+    };
+    Some(crate::network::RouteInput {
+        osm_id,
+        label,
+        difficulty,
+        lines,
+        profiles,
+    })
+}
+
 fn pairs(value: &Value) -> Option<Vec<(f64, f64)>> {
     value
         .as_array()?
