@@ -1,11 +1,15 @@
 # CI for aret-backend: shared workflows from aret-infra (aret-infra#1).
-#   pull requests → Rust checks + test-build both images (amd64, arm64)
+#   pull requests → Rust checks + test-build both images (amd64, arm64); with the label
+#                   `publish-images`, also publish them as ghcr.io/aret-app/<service>:pr-<number>
+#                   to run on a server before merging (opt-in: private packages have little free
+#                   storage)
 #   push to main  → same, then publish multi-arch images to ghcr.io/aret-app/<service>
 
 name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]   # `labeled`: adding publish-images publishes
   push:
     branches: [main]
 
@@ -45,4 +49,4 @@ jobs:
     with:
       image: ${{ matrix.service }}
       build-args: SERVICE=${{ matrix.service }}
-      push: ${{ github.event_name == 'push' }}
+      push: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'publish-images') }}
