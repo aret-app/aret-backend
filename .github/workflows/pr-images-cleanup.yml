@@ -1,0 +1,21 @@
+# When a pull request labelled `publish-images` is merged or closed, delete its pr-<number> images
+# (ci.yml published them). Private packages have only 500 MB of free storage.
+
+name: Delete pull-request images
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  packages: write
+
+jobs:
+  delete:
+    if: contains(github.event.pull_request.labels.*.name, 'publish-images')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: dataaxiom/ghcr-cleanup-action@d52806a0dc70b430571a37da1fde39733ffd640f # v1.2.2
+        with:
+          packages: aret-identity,aret-tracks,aret-places,aret-weather
+          delete-tags: pr-${{ github.event.pull_request.number }}
