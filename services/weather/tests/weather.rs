@@ -91,13 +91,9 @@ fn keys() -> &'static TestKeys {
     KEYS.get_or_init(|| TestKeys::generate("test-key"))
 }
 
-/// The API with the test key and a fixed tile-link secret.
+/// The API, trusting the test key.
 fn app(state: AppState) -> Router {
     router(state, Arc::new(keys().verifier()))
-}
-
-fn links() -> radar::TileLinks {
-    radar::TileLinks::new(b"0123456789abcdef0123456789abcdef")
 }
 
 /// Sends `request` as a logged-in hiker.
@@ -135,7 +131,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let wmts = serve(Router::new().route("/wmts", get(fake_tile))).await;
     let meteo = serve(Router::new().route("/v1/forecast", get(fake_forecast))).await;
     let region = Region::default();
-    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH, links());
+    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
     let app = app(state.clone());
 
     // Without a login: refused
@@ -185,8 +181,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
                 .replace("{y}", &y.to_string())
         )
     };
-    // Tiles are loaded by the map without the login header: the signed link alone works
-    let (status, png) = call_as_anyone(&app, get_json(&tile(8, 135, 92))).await;
+    let (status, png) = call(&app, get_json(&tile(8, 135, 92))).await;
     assert_eq!(status, StatusCode::OK);
     // Repainted in Aret's blue scale; the veil dropped
     let mut expected = aret_weather::palette::rain_rgba(30.0).to_vec();
@@ -194,27 +189,11 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     assert_eq!(pixels(&png), expected);
     let (status, _) = call(&app, get_json(&tile(8, 200, 92))).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "outside the region");
-    let link = template
-        .split_once('?')
-        .map(|(_, query)| query)
-        .expect("signed link");
-    let (status, _) = call(
-        &app,
-        get_json(&format!("/v1/radar/200001010000/8/135/92?{link}")),
-    )
-    .await;
+    let (status, _) = call(&app, get_json("/v1/radar/200001010000/8/135/92")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // Without a link, with a forged one, or with another server's: refused even when logged in
-    let unsigned = tile(8, 135, 92).split('?').next().expect("path").to_owned();
-    let forged = tile(8, 135, 92).replace("&sig=", "&sig=0");
-    let other = format!(
-        "{unsigned}?{}",
-        radar::TileLinks::new(b"another-secret-another-secret-12").query(now)
-    );
-    for path in [unsigned, forged, other] {
-        let (status, _) = call(&app, get_json(&path)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-    }
+    // Tiles need the login too: the app's map sends the header
+    let (status, _) = call_as_anyone(&app, get_json(&tile(8, 135, 92))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // The forecast grid
     let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
@@ -371,7 +350,7 @@ async fn reports_open_meteo_asking_to_slow_down() {
 #[tokio::test]
 async fn demo_mode_says_so_everywhere() {
     let region = Region::default();
-    let state = AppState::demo(region, links());
+    let state = AppState::demo(region);
     let now = OffsetDateTime::now_utc();
     state.radar.push(aret_weather::demo::radar_frame(
         &region,

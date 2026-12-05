@@ -1039,7 +1039,7 @@
         "operationId": "radar",
         "responses": {
           "200": {
-            "description": "Frames, possibly none yet; tile links work for 15 to 30 minutes",
+            "description": "Frames, possibly none yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -1100,25 +1100,6 @@
               "format": "int32",
               "minimum": 0
             }
-          },
-          {
-            "name": "exp",
-            "in": "query",
-            "description": "When the link stops working (Unix time).",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "sig",
-            "in": "query",
-            "description": "Its signature.",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "responses": {
@@ -1140,16 +1121,6 @@
           "204": {
             "description": "No tile there: outside the region or the zooms"
           },
-          "401": {
-            "description": "Missing, invalid or expired link: fetch the radar list again",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
           "404": {
             "description": "No such frame (older than 2 hours)",
             "content": {
@@ -1160,10 +1131,7 @@
               }
             }
           }
-        },
-        "security": [
-          {}
-        ]
+        }
       }
     },
     "/api/weather/v1/route": {

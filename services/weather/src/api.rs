@@ -3,7 +3,6 @@
 use aret_common::error::{ApiError, ProblemDetails};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -28,19 +27,15 @@ const FORECAST_HOURS: usize = 48;
 #[utoipa::path(get, path = "/v1/radar", tag = "weather",
     description = "Rain radar frames of the last two hours (one every 5 minutes), oldest first, as \
         map tiles over the region. Show the credit with the overlay and the frame's time.",
-    responses((status = 200, description = "Frames, possibly none yet; tile links work for 15 to 30 minutes", body = RadarAnswer)))]
+    responses((status = 200, description = "Frames, possibly none yet", body = RadarAnswer)))]
 pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
-    let link = state.links.query(OffsetDateTime::now_utc());
     let frames = state
         .radar
         .times()
         .into_iter()
         .map(|time| RadarFrame {
             time,
-            tiles: format!(
-                "v1/radar/{}/{{z}}/{{x}}/{{y}}?{link}",
-                radar::frame_id(time)
-            ),
+            tiles: format!("v1/radar/{}/{{z}}/{{x}}/{{y}}", radar::frame_id(time)),
         })
         .collect();
     Json(RadarAnswer {
@@ -66,54 +61,29 @@ pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
         ("z" = u8, Path, description = "Zoom"),
         ("x" = u32, Path, description = "Column"),
         ("y" = u32, Path, description = "Row (from the north)"),
-        TileLink,
     ),
-    // No login header: maps load tiles from plain URLs, so the link's signature is the proof
-    security(()),
     responses(
         (status = 200, description = "256-pixel PNG; never changes, cached for 2 hours on the device", body = Vec<u8>, content_type = "image/png"),
         (status = 204, description = "No tile there: outside the region or the zooms"),
-        (status = 401, description = "Missing, invalid or expired link: fetch the radar list again", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "No such frame (older than 2 hours)", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn radar_tile(
     State(state): State<AppState>,
     Path((frame, zoom, x, y)): Path<(String, u8, u32, u32)>,
-    link: Result<Query<TileLink>, QueryRejection>,
 ) -> Result<Response, ApiError> {
-    let valid = link.is_ok_and(|Query(link)| {
-        state
-            .links
-            .accepts(link.exp, &link.sig, OffsetDateTime::now_utc())
-    });
-    if !valid {
-        return Err(ApiError::unauthorized(
-            "missing, invalid or expired radar tile link: fetch GET /v1/radar again",
-        ));
-    }
     match state.radar.tile(&frame, TileId { zoom, x, y }) {
         None => Err(ApiError::not_found("no such radar frame")),
         Some(None) => Ok(StatusCode::NO_CONTENT.into_response()),
         Some(Some(png)) => Ok((
             [
                 (header::CONTENT_TYPE, "image/png"),
-                // Private: a shared cache would go on serving it after the link expired
+                // Private: for logged-in users only, so no shared cache (e.g. Cloudflare) may keep it
                 (header::CACHE_CONTROL, "private, max-age=7200, immutable"),
             ],
             Body::from(png),
         )
             .into_response()),
     }
-}
-
-/// The signed part of a radar tile link, from the radar list.
-#[derive(Debug, Deserialize, IntoParams)]
-#[into_params(parameter_in = Query)]
-pub struct TileLink {
-    /// When the link stops working (Unix time).
-    pub exp: i64,
-    /// Its signature.
-    pub sig: String,
 }
 
 /// Query of `GET /v1/forecast`.

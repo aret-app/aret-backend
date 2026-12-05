@@ -13,15 +13,12 @@ aret-auth.workspace = true
 aret-common.workspace = true
 axum.workspace = true
 geo.workspace = true
-hmac.workspace = true
 # demo mode draws its radar tiles
 png.workspace = true
 # HTTPS: radar tiles from the Protezione Civile, forecasts from Open-Meteo
 reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-subtle.workspace = true
 thiserror.workspace = true
 time.workspace = true
 # files in WEATHER_DATA_DIR

@@ -244,8 +244,6 @@ services:
       # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
       ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
-      # Signs the radar's tile links, which the map loads without the login header
-      RADAR_LINK_SECRET: ${RADAR_LINK_SECRET:?run scripts/dev-env.sh}
     volumes:
       - weather-data:/data
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
