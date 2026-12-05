@@ -27,14 +27,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db::migrate(&pool).await?;
     tracing::info!(catalogue = %location, "database migrations applied");
 
-    // Serve at once; searches answer 503 until the first catalogue is loaded
-    tokio::spawn(catalogue::run_updates(
-        pool.clone(),
-        source,
-        UPDATE_INTERVAL,
-    ));
-
-    // Build the tours' trail network as soon as a catalogue is there, not on a user's request
     // Route planning (Valhalla, ADR-0006) is optional: without ROUTING_URL, /v1/plan answers 503
     let routing = match std::env::var(plan::ROUTING_ENV) {
         Ok(url) => Some(plan::Routing::new(&url)?),
@@ -45,8 +37,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let terrain = terrain::Terrain::new(&terrain_location)?;
     tracing::info!(routing = routing.is_some(), terrain = %terrain_location, "route planning");
     let state = aret_places::AppState::new(pool.clone()).with_planning(routing, terrain);
+    // Serve at once; searches answer 503 until the first catalogue is loaded. One task: load a new
+    // catalogue, then build the tours' trail network for it, never both at once (together they were
+    // the memory peak at startup)
     let tours = std::sync::Arc::clone(&state.tours);
-    tokio::spawn(async move { tours.keep_warm(pool, Duration::from_secs(15)).await });
+    tokio::spawn(async move {
+        loop {
+            catalogue::check_for_update(&pool, &source).await;
+            tours.warm(&pool).await;
+            tokio::time::sleep(UPDATE_INTERVAL).await;
+        }
+    });
 
     // Kratos's public keys check the session JWT on every call (ARET_JWKS_PATH, ARET_JWT_ISSUER)
     let verifier = std::sync::Arc::new(aret_auth::JwtVerifier::try_from_env()?);
