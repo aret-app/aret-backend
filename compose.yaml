@@ -64,18 +64,6 @@ services:
         condition: service_healthy
     restart: "no"
 
-  valkey:   # cache and rate limits only: no persistence
-    image: valkey/valkey:9.0-alpine
-    restart: unless-stopped
-    command: ["valkey-server", "--save", "", "--appendonly", "no"]
-    ports:
-      - "127.0.0.1:6379:6379"
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
   nats:   # event bus, ADR-0009
     image: nats:2.15-alpine
     restart: unless-stopped
@@ -90,19 +78,6 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-
-  rustfs:   # S3-compatible file storage for local development (replaces discontinued MinIO)
-    image: rustfs/rustfs:1.0.5
-    restart: unless-stopped
-    environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?run scripts/dev-env.sh}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?run scripts/dev-env.sh}
-      RUSTFS_CONSOLE_ENABLE: "true"
-    volumes:
-      - rustfs-data:/data
-    ports:
-      - "127.0.0.1:9000:9000"   # S3 API
-      - "127.0.0.1:9001:9001"   # web console: http://127.0.0.1:9001/rustfs/console/
 
   mailpit:   # catches every email the stack sends; nothing leaves your computer
     image: axllent/mailpit:v1.33
@@ -337,5 +312,4 @@ volumes:
   postgres-data:
   weather-data:
   nats-data:
-  rustfs-data:
   uptime-kuma-data:

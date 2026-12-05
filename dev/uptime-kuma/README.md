@@ -32,8 +32,6 @@ Inside the stack, services are reached by their Compose name (`identity`, `place
 | Kratos | HTTP(s) | `http://kratos:4433/health/ready` | accounts and login ready |
 | Postgres | TCP Port | `postgres`, port `5432` | database accepts connections |
 | NATS JetStream | HTTP(s) | `http://nats:8222/healthz?js-enabled-only=true` | event bus with JetStream |
-| Valkey | TCP Port | `valkey`, port `6379` | cache up |
-| RustFS | TCP Port | `rustfs`, port `9000` | object storage up |
 | Mailpit | TCP Port | `mailpit`, port `8025` | test mail up (local only) |
 | Map tiles | HTTP(s) | `https://aret-tiles.pages.dev/tiles/0/0/0.pbf`, interval 300 s | Cloudflare Pages serves the basemap |
 | Weekly catalogue | HTTP(s) - Json Query | `https://aret-tiles.pages.dev/catalogue/version.json`, interval 3600 s; expression `$toMillis(built_at) > $toMillis($now()) - 8*24*60*60*1000`, expected value `true` | the weekly build published in the last 8 days |
