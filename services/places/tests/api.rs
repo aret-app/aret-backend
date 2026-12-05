@@ -2,11 +2,14 @@
 //! catalogue from aret-maps (`tests/fixtures/catalogue`, OpenStreetMap data, ODbL).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use aret_auth::testing::TestKeys;
 use aret_places::catalogue::{self, CatalogueError, Source, Update};
 use aret_testing::TestDb;
 use axum::Router;
 use axum::body::Body;
+use axum::http::header::AUTHORIZATION;
 use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -27,9 +30,21 @@ async fn loaded_db() -> Option<TestDb> {
     Some(db)
 }
 
+/// The API with fresh test keys, and an `Authorization` header for a hiker logged in with them.
+fn logged_in(pool: &PgPool) -> (Router, String) {
+    let keys = TestKeys::generate("test-key");
+    let router = aret_places::router(
+        aret_places::AppState::new(pool.clone()),
+        Arc::new(keys.verifier()),
+    );
+    let hiker = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+    (router, format!("Bearer {}", keys.token_for(hiker)))
+}
+
 async fn get(pool: &PgPool, uri: &str) -> (StatusCode, Vec<u8>) {
-    let router: Router = aret_places::router(aret_places::AppState::new(pool.clone()));
+    let (router, login) = logged_in(pool);
     let request = Request::get(uri)
+        .header(AUTHORIZATION, login)
         .body(Body::empty())
         .expect("valid request");
     let response = router.oneshot(request).await.expect("router never fails");
@@ -380,10 +395,11 @@ async fn a_tour_detail_has_a_profile_to_hover_and_a_gpx() {
 async fn planning_without_a_routing_engine_answers_503_and_checks_input() {
     let Some(db) = loaded_db().await else { return };
     let post = |body: &'static str| {
-        let router: Router = aret_places::router(aret_places::AppState::new(db.pool.clone()));
+        let (router, login) = logged_in(&db.pool);
         async move {
             let request = Request::post("/v1/plan")
                 .header("content-type", "application/json")
+                .header(AUTHORIZATION, login)
                 .body(Body::from(body))
                 .expect("valid request");
             router
@@ -404,4 +420,32 @@ async fn planning_without_a_routing_engine_answers_503_and_checks_input() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
     db.drop_database().await;
+}
+
+#[tokio::test]
+async fn every_call_needs_a_login() {
+    // Refused before any query, so a pool that never connects is enough: runs without a database
+    let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
+    let (router, _) = logged_in(&pool);
+    for (uri, login) in [
+        ("/v1/places?q=pania", None),
+        ("/v1/tours?to=node/1", None),
+        ("/v1/routes/1/gpx", Some("Bearer not-a-jwt")),
+        ("/v1/places?q=pania", Some("Basic aGlrZXI6cGFzcw==")),
+    ] {
+        let mut request = Request::get(uri);
+        if let Some(value) = login {
+            request = request.header(AUTHORIZATION, value);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("valid request"))
+            .await
+            .expect("router never fails");
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{uri} with {login:?}"
+        );
+    }
 }

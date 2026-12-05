@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aret-auth.workspace = true
 aret-common.workspace = true
 axum.workspace = true
 geo.workspace = true
@@ -26,6 +27,7 @@ tracing.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+aret-auth = { workspace = true, features = ["test-support"] }
 png.workspace = true
 tower.workspace = true
 

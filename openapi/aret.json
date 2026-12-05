@@ -1104,7 +1104,7 @@
         ],
         "responses": {
           "200": {
-            "description": "256-pixel PNG; never changes, cached for 2 hours",
+            "description": "256-pixel PNG; never changes, cached for 2 hours on the device",
             "content": {
               "image/png": {
                 "schema": {
@@ -2990,5 +2990,10 @@
         "description": "Kratos session JWT from /kratos/sessions/whoami?tokenize_as=aret"
       }
     }
-  }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ]
 }

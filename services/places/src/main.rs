@@ -48,7 +48,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tours = std::sync::Arc::clone(&state.tours);
     tokio::spawn(async move { tours.keep_warm(pool, Duration::from_secs(15)).await });
 
-    let app = server::base_router(&config).merge(aret_places::router(state));
+    // Kratos's public keys check the session JWT on every call (ARET_JWKS_PATH, ARET_JWT_ISSUER)
+    let verifier = std::sync::Arc::new(aret_auth::JwtVerifier::try_from_env()?);
+    let app = server::base_router(&config).merge(aret_places::router(state, verifier));
     server::serve(app, &config).await?;
     Ok(())
 }

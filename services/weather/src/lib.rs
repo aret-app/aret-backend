@@ -25,7 +25,10 @@ pub mod store;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aret_auth::{AuthenticatedUser, JwtVerifier};
+use aret_common::openapi::BearerAuth;
 use axum::Router;
+use axum::middleware;
 use axum::routing::{get, post};
 
 /// Shared state of the weather API.
@@ -76,20 +79,25 @@ pub fn http_client() -> Result<reqwest::Client, reqwest::Error> {
     info(
         title = "aret-weather",
         description = "Rain radar and rain forecast along a route for the region, fetched on a \
-        schedule and served from Aret's own copy (ADR-0018). No login. Numbers only: never \
-        present an answer as a promise of dry weather."
+        schedule and served from Aret's own copy (ADR-0018). Every call needs a login. Numbers \
+        only: never present an answer as a promise of dry weather."
     ),
     paths(api::radar, api::radar_tile, api::forecast, api::route_rain),
-    components(schemas(aret_common::error::ProblemDetails))
+    components(schemas(aret_common::error::ProblemDetails)),
+    modifiers(&BearerAuth),
+    security(("bearer" = []))
 )]
 pub struct ApiDoc;
 
-/// The weather API routes, ready to merge into the service's base router.
-pub fn router(state: AppState) -> Router {
+/// The weather API routes, ready to merge into the service's base router. Every route needs a
+/// logged-in user (401 otherwise), checked with `verifier`.
+pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
     Router::new()
         .route("/v1/radar", get(api::radar))
         .route("/v1/radar/{frame}/{z}/{x}/{y}", get(api::radar_tile))
         .route("/v1/forecast", get(api::forecast))
         .route("/v1/route", post(api::route_rain))
+        // Every route above needs a logged-in user: a valid session JWT, checked with Kratos's keys
+        .route_layer(middleware::from_extractor_with_state::<AuthenticatedUser, _>(verifier))
         .with_state(state)
 }
