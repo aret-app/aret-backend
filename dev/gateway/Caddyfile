@@ -110,7 +110,7 @@
 	handle_path /api/weather/* {
 		reverse_proxy weather:8080
 	}
-	# For Uptime Kuma: the gateway runs and routes
+	# For monitoring: the gateway runs and routes
 	handle /health {
 		respond "ok" 200
 	}

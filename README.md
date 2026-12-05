@@ -56,7 +56,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | aret-identity / aret-tracks / aret-places / aret-weather | built from this repo | `:8081` / `:8082` / `:8083` / `:8084` |
 | Gateway (Caddy + rate limits) | built from [dev/gateway/Dockerfile](dev/gateway/Dockerfile) (`caddy:2.11` + `caddy-ratelimit`) | **http://127.0.0.1:8080** |
 | Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `ghcr.io/valhalla/valhalla-scripted:3.9.3` | `:8002` |
-| Uptime Kuma (status of every service; monitors in [dev/uptime-kuma](dev/uptime-kuma/README.md)) | `louislam/uptime-kuma:2.5.12-slim-rootless` | **http://127.0.0.1:3001** |
+| Beszel (status and load of every container and of the machine; [Monitoring](#monitoring)) | `henrygd/beszel` + `henrygd/beszel-agent` 0.21.2 | **http://127.0.0.1:8090** |
 
 Requirements: Docker with Compose (e.g. `brew install colima docker docker-compose`, then `colima start`).
 
@@ -84,6 +84,19 @@ curl -s -X POST "127.0.0.1:4433/self-service/registration?flow=$FLOW" \
   -d "{\"method\":\"password\",\"traits\":{\"email\":\"hiker@example.com\"},\"password\":\"$(openssl rand -base64 18)\"}" \
   | jq '{identity: .identity.id, email: .identity.traits.email, got_session_token: (.session_token != null)}'
 ```
+
+## Monitoring
+**[Beszel](https://beszel.dev)** at **http://127.0.0.1:8090**: the status, CPU, memory and network of every
+container and of the machine, with history. Its agent finds the containers by itself through Docker's socket,
+so a new service shows up without any setup. The dashboard is for you only: never expose it to the internet.
+
+Once, after the first `docker compose up -d`:
+1. Open http://127.0.0.1:8090 and create the admin account (it's only for this dashboard).
+2. **Add System**: name `aret`, host/IP `/beszel_socket/beszel.sock`. Copy the **key** and the **token** it
+   shows into `.env` as `BESZEL_KEY=` and `BESZEL_TOKEN=`.
+3. `docker compose up -d beszel-agent`: the machine and its containers appear within a minute.
+
+Without the key the agent just keeps retrying; the rest of the stack doesn't depend on it.
 
 ## Gateway and the app (local only)
 **http://127.0.0.1:8080**, started with the stack: every API on one address, like the production
@@ -359,8 +372,8 @@ header and a problem+json body. Limits per client IP, over a sliding minute
 | Radar tiles (`/api/weather/v1/radar/*`; an animation loads many at once) | 1,200 / minute |
 | Any other API call (`/api/*`, `/kratos/*`) | 300 / minute |
 
-The test page's own files aren't limited, and services calling each other inside the stack (Kratos web hooks,
-Uptime Kuma) don't go through the gateway. **Behind Cloudflare** (ADR-0019) Caddy must list Cloudflare's
+The test page's own files aren't limited, and services calling each other inside the stack (Kratos web hooks)
+don't go through the gateway. **Behind Cloudflare** (ADR-0019) Caddy must list Cloudflare's
 addresses as `trusted_proxies`, or hikers would share the limits of a few Cloudflare addresses.
 
 ## Usernames

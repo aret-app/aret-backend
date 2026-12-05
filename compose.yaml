@@ -3,7 +3,7 @@
 #   scripts/dev-env.sh          once: creates .env and dev/secrets/ (passwords, JWT signing key)
 #   docker compose up -d        start everything (add --build after changing Rust code)
 #   http://127.0.0.1:8080       gateway: every API on one address (the client is aret-app)
-#   http://127.0.0.1:3001       Uptime Kuma: status of every service (dev/uptime-kuma/README.md)
+#   http://127.0.0.1:8090       Beszel: every container and the machine, found by itself (README)
 #   docker compose ps           status
 #   docker compose logs -f kratos
 #   docker compose down         stop (add -v to also delete all local data)
@@ -277,12 +277,33 @@ services:
     restart: unless-stopped
 
   # ---------------------------------------------------------------- monitoring
-  uptime-kuma:   # http://127.0.0.1:3001 — status of every service (spec §9; monitors: dev/uptime-kuma/README.md)
-    image: louislam/uptime-kuma:2.5.12-slim-rootless   # MIT; "slim": no bundled MariaDB or Chromium
+  # Beszel (MIT): status, CPU, memory and network of every container and of the machine, with
+  # history; the agent finds the containers by itself, nothing to set up per service. Dashboard
+  # only: never expose it (the agent reads Docker's socket). First start: README, "Monitoring".
+  beszel:   # http://127.0.0.1:8090
+    image: henrygd/beszel:0.21.2
+    environment:
+      APP_URL: http://127.0.0.1:8090
     volumes:
-      - uptime-kuma-data:/app/data   # settings, monitors and history (SQLite)
+      - beszel-data:/beszel_data
+      - beszel-socket:/beszel_socket   # the agent reports through this socket
     ports:
-      - "127.0.0.1:3001:3001"
+      - "127.0.0.1:8090:8090"
+    restart: unless-stopped
+
+  beszel-agent:
+    image: henrygd/beszel-agent:0.21.2
+    network_mode: host   # sees the machine's own network and load, not just a container's
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      HUB_URL: http://127.0.0.1:8090
+      # Shown by the dashboard when you add this machine, once (README, "Monitoring")
+      KEY: ${BESZEL_KEY:-}
+      TOKEN: ${BESZEL_TOKEN:-}
+    volumes:
+      - beszel-socket:/beszel_socket
+      - beszel-agent-data:/var/lib/beszel-agent
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # how it finds the containers
     restart: unless-stopped
 
   # ---------------------------------------------------------------- gateway
@@ -312,4 +333,6 @@ volumes:
   postgres-data:
   weather-data:
   nats-data:
-  uptime-kuma-data:
+  beszel-data:
+  beszel-socket:
+  beszel-agent-data:
