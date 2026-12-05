@@ -67,9 +67,14 @@ services:
   nats:   # event bus, ADR-0009
     image: nats:2.15-alpine
     restart: unless-stopped
-    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    # JetStream, and one user per service allowed only its own events (dev/nats/nats.conf)
+    command: ["-c", "/etc/nats/nats.conf"]
+    environment:
+      IDENTITY_NATS_PASSWORD: ${IDENTITY_NATS_PASSWORD:?run scripts/dev-env.sh}
+      TRACKS_NATS_PASSWORD: ${TRACKS_NATS_PASSWORD:?run scripts/dev-env.sh}
     volumes:
       - nats-data:/data
+      - ./dev/nats/nats.conf:/etc/nats/nats.conf:ro
     ports:
       - "127.0.0.1:4222:4222"   # clients
       - "127.0.0.1:8222:8222"   # monitoring
@@ -138,7 +143,7 @@ services:
       RUST_LOG: info
       # Role `identity` owns schema `identity` in database `aret` (dev/postgres/setup.sh)
       DATABASE_URL: postgres://identity:${IDENTITY_DB_PASSWORD:?run scripts/dev-env.sh}@postgres:5432/aret
-      NATS_URL: nats://nats:4222
+      NATS_URL: nats://identity:${IDENTITY_NATS_PASSWORD:?run scripts/dev-env.sh}@nats:4222
       KRATOS_ADMIN_URL: http://kratos:4434
       # Kratos sends it with every web hook call (see the kratos service above)
       ARET_KRATOS_WEBHOOK_SECRET: ${KRATOS_WEBHOOK_SECRET:?run scripts/dev-env.sh}
@@ -170,7 +175,8 @@ services:
       RUST_LOG: info
       # Role `tracks` owns schema `tracks` in database `aret` (dev/postgres/setup.sh)
       DATABASE_URL: postgres://tracks:${TRACKS_DB_PASSWORD}@postgres:5432/aret
-      NATS_URL: nats://nats:4222   # purges on user.deleted, answers purge.completed
+      # Purges on user.deleted, answers purge.completed
+      NATS_URL: nats://tracks:${TRACKS_NATS_PASSWORD:?run scripts/dev-env.sh}@nats:4222
       # Verify Kratos session JWTs (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
       ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
