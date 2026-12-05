@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aret-auth.workspace = true
 aret-common.workspace = true
 axum.workspace = true
 flate2.workspace = true
@@ -30,6 +31,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+aret-auth = { workspace = true, features = ["test-support"] }
 aret-testing.workspace = true
 tower.workspace = true
 

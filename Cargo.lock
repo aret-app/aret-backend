@@ -119,6 +119,7 @@ dependencies = [
 name = "aret-places"
 version = "0.1.0"
 dependencies = [
+ "aret-auth",
  "aret-common",
  "aret-testing",
  "axum",
@@ -178,13 +179,17 @@ dependencies = [
 name = "aret-weather"
 version = "0.1.0"
 dependencies = [
+ "aret-auth",
  "aret-common",
  "axum",
  "geo",
+ "hmac",
  "png",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "time",
  "tokio",
