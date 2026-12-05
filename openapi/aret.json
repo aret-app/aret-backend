@@ -1039,7 +1039,7 @@
         "operationId": "radar",
         "responses": {
           "200": {
-            "description": "Frames, possibly none yet; tile links work for 15 minutes",
+            "description": "Frames, possibly none yet; tile links work for 15 to 30 minutes",
             "content": {
               "application/json": {
                 "schema": {

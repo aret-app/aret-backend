@@ -323,11 +323,12 @@ in production.
 
 **Every call needs a login** (session JWT, 401 otherwise), except the radar tiles: the map loads them from
 plain URLs, which can't carry the login header, so the logged-in radar list hands out tile links signed
-with `RADAR_LINK_SECRET` (HMAC-SHA256 of the expiry), valid for 15 minutes.
+with `RADAR_LINK_SECRET` (HMAC-SHA256 of the expiry), valid for 15 to 30 minutes: they expire at the end of
+a 15-minute window, so every list within a window gives the same links and the device keeps its cached tiles.
 
 | Endpoint | What |
 |---|---|
-| `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), the colour `legend` (mm/h → colour), credit. The templates are **signed links** (`?exp=…&sig=…`) that work for 15 minutes |
+| `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), the colour `legend` (mm/h → colour), credit. The templates are **signed links** (`?exp=…&sig=…`) that work for 15 to 30 minutes |
 | `GET /v1/radar/{frame}/{z}/{x}/{y}?exp=&sig=` | One PNG tile, repainted in Aret's blue rain scale; never changes, cached 2 h on the device. 204 outside the region; 401 without a valid link |
 | `GET /v1/forecast?lat=&lon=` | Hourly rain for 48 h at the nearest grid point; 404 outside the region, 503 until the first fetch |
 | `POST /v1/route` | `{points: [[lon, lat, ele?]…], start, pace, walking_min?, length_m?}` → every 500 m: distance, arrival, rain, chance, storm; plus `rain_likely_from` (chance ≥ 50 %) and `storm_risk_from` |

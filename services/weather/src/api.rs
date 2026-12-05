@@ -28,7 +28,7 @@ const FORECAST_HOURS: usize = 48;
 #[utoipa::path(get, path = "/v1/radar", tag = "weather",
     description = "Rain radar frames of the last two hours (one every 5 minutes), oldest first, as \
         map tiles over the region. Show the credit with the overlay and the frame's time.",
-    responses((status = 200, description = "Frames, possibly none yet; tile links work for 15 minutes", body = RadarAnswer)))]
+    responses((status = 200, description = "Frames, possibly none yet; tile links work for 15 to 30 minutes", body = RadarAnswer)))]
 pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
     let link = state.links.query(OffsetDateTime::now_utc());
     let frames = state

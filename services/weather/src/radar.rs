@@ -37,8 +37,9 @@ const ATTEMPTS: u32 = 3;
 /// Environment variable: the secret radar tile links are signed with, at least 32 characters
 /// (`scripts/dev-env.sh` makes one).
 pub const LINK_SECRET_ENV: &str = "RADAR_LINK_SECRET";
-/// How long a signed tile link works. The app fetches the radar list every few minutes, so its
-/// links renew long before they expire.
+/// A signed tile link works for at least this long, and at most twice as long: links expire at the
+/// end of a window of this length, so every radar list within one window hands out the same links
+/// and the device keeps its cached tiles. The app fetches the list every 5 minutes.
 pub const LINK_LIFETIME: time::Duration = time::Duration::minutes(15);
 
 /// Signs radar tile links. The map loads tiles from plain URLs, without the login header, so the
@@ -63,9 +64,10 @@ impl TileLinks {
         }
     }
 
-    /// The query that makes a tile link work until `now` + [`LINK_LIFETIME`]: `exp=…&sig=…`.
+    /// The query that makes a tile link work for 15 to 30 minutes from `now`: `exp=…&sig=…`.
     pub fn query(&self, now: OffsetDateTime) -> String {
-        let expires = (now + LINK_LIFETIME).unix_timestamp();
+        let window = LINK_LIFETIME.whole_seconds();
+        let expires = ((now + LINK_LIFETIME).unix_timestamp() / window + 1) * window;
         format!("exp={expires}&sig={}", self.signature(expires))
     }
 
@@ -364,14 +366,17 @@ mod tests {
             .and_then(|rest| rest.split_once("&sig="))
             .expect("exp=…&sig=…");
         let expires: i64 = expires.parse().expect("unix time");
-        assert_eq!(expires, (now + LINK_LIFETIME).unix_timestamp());
+        // 12:00 → expires 12:30; the same link all through the window, so tiles stay cached
+        assert_eq!(expires, datetime!(2026-12-05 12:30 UTC).unix_timestamp());
+        assert_eq!(links.query(now + time::Duration::minutes(14)), query);
+        assert_ne!(links.query(now + time::Duration::minutes(15)), query);
 
         assert!(links.accepts(expires, signature, now));
-        assert!(links.accepts(expires, signature, now + LINK_LIFETIME));
+        assert!(links.accepts(expires, signature, now + 2 * LINK_LIFETIME));
         assert!(!links.accepts(
             expires,
             signature,
-            now + LINK_LIFETIME + time::Duration::SECOND
+            now + 2 * LINK_LIFETIME + time::Duration::SECOND
         ));
         // A later expiry with the old signature, a changed signature, another server's secret
         assert!(!links.accepts(expires + 3600, signature, now));
