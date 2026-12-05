@@ -154,6 +154,11 @@ never personal data:
 {"id": "<uuid>", "occurred_at": "2026-11-26T10:00:00Z", "type": "user_created", "user_id": "<kratos identity id>"}
 ```
 
+Each service connects as its **own NATS user** (`NATS_URL=nats://<service>:<password>@nats:4222`,
+passwords from `scripts/dev-env.sh`), allowed only to publish its own events and read its own consumer
+([dev/nats/nats.conf](dev/nats/nats.conf)): no container can publish `aret.user.deleted` but
+aret-identity. A new publisher or consumer needs its own entry there.
+
 | Subject | When | Published by |
 |---|---|---|
 | `aret.user.created` | an account was registered (#12) | aret-identity |
