@@ -34,6 +34,69 @@ const STALE_AFTER: time::Duration = time::Duration::minutes(15);
 /// Attempts per tile before giving the frame up.
 const ATTEMPTS: u32 = 3;
 
+/// Environment variable: the secret radar tile links are signed with, at least 32 characters
+/// (`scripts/dev-env.sh` makes one).
+pub const LINK_SECRET_ENV: &str = "RADAR_LINK_SECRET";
+/// A signed tile link works for at least this long, and at most twice as long: links expire at the
+/// end of a window of this length, so every radar list within one window hands out the same links
+/// and the device keeps its cached tiles. The app fetches the list every 5 minutes.
+pub const LINK_LIFETIME: time::Duration = time::Duration::minutes(15);
+
+/// Signs radar tile links. The map loads tiles from plain URLs, without the login header, so the
+/// logged-in radar list hands out links signed for [`LINK_LIFETIME`] and the tile endpoint accepts
+/// only those: an HMAC-SHA256 of the expiry with a secret only the server has.
+#[derive(Clone)]
+pub struct TileLinks {
+    secret: std::sync::Arc<[u8]>,
+}
+
+impl std::fmt::Debug for TileLinks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TileLinks(secret hidden)")
+    }
+}
+
+impl TileLinks {
+    /// Signs with `secret`.
+    pub fn new(secret: &[u8]) -> Self {
+        Self {
+            secret: secret.into(),
+        }
+    }
+
+    /// The query that makes a tile link work for 15 to 30 minutes from `now`: `exp=…&sig=…`.
+    pub fn query(&self, now: OffsetDateTime) -> String {
+        let window = LINK_LIFETIME.whole_seconds();
+        let expires = ((now + LINK_LIFETIME).unix_timestamp() / window + 1) * window;
+        format!("exp={expires}&sig={}", self.signature(expires))
+    }
+
+    /// Whether `expires` and `signature` came from [`Self::query`] and are still valid at `now`.
+    pub fn accepts(&self, expires: i64, signature: &str, now: OffsetDateTime) -> bool {
+        use subtle::ConstantTimeEq;
+
+        expires >= now.unix_timestamp()
+            && bool::from(
+                self.signature(expires)
+                    .as_bytes()
+                    .ct_eq(signature.as_bytes()),
+            )
+    }
+
+    fn signature(&self, expires: i64) -> String {
+        use hmac::{KeyInit, Mac};
+
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(&self.secret)
+            .expect("HMAC takes keys of any length");
+        mac.update(format!("radar-tiles:{expires}").as_bytes());
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
 /// Fetching a radar tile failed.
 #[must_use]
 #[derive(Debug, thiserror::Error)]
@@ -291,6 +354,40 @@ mod tests {
         assert_eq!(parse_frame_id("2026120113"), None);
         assert_eq!(parse_frame_id("20261201132x"), None);
         assert_eq!(frame_id(datetime!(2026-12-01 14:20 +1)), "202612011320");
+    }
+
+    #[test]
+    fn tile_links_work_until_they_expire_and_only_with_this_secret() {
+        let links = TileLinks::new(b"0123456789abcdef0123456789abcdef");
+        let now = datetime!(2026-12-05 12:00 UTC);
+        let query = links.query(now);
+        let (expires, signature) = query
+            .strip_prefix("exp=")
+            .and_then(|rest| rest.split_once("&sig="))
+            .expect("exp=…&sig=…");
+        let expires: i64 = expires.parse().expect("unix time");
+        // 12:00 → expires 12:30; the same link all through the window, so tiles stay cached
+        assert_eq!(expires, datetime!(2026-12-05 12:30 UTC).unix_timestamp());
+        assert_eq!(links.query(now + time::Duration::minutes(14)), query);
+        assert_ne!(links.query(now + time::Duration::minutes(15)), query);
+
+        assert!(links.accepts(expires, signature, now));
+        assert!(links.accepts(expires, signature, now + 2 * LINK_LIFETIME));
+        assert!(!links.accepts(
+            expires,
+            signature,
+            now + 2 * LINK_LIFETIME + time::Duration::SECOND
+        ));
+        // A later expiry with the old signature, a changed signature, another server's secret
+        assert!(!links.accepts(expires + 3600, signature, now));
+        let mut forged = signature.to_owned();
+        let last = forged.pop();
+        forged.push(if last == Some('0') { '1' } else { '0' });
+        assert!(!links.accepts(expires, &forged, now));
+        assert!(!links.accepts(expires, "", now));
+        assert!(
+            !TileLinks::new(b"another-secret-another-secret-12").accepts(expires, signature, now)
+        );
     }
 
     #[test]

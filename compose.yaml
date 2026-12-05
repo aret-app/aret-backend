@@ -204,6 +204,11 @@ services:
       # answer 503. Elevation from aret-maps' published terrain tiles.
       ROUTING_URL: http://routing:8002/
       TERRAIN_TILES: https://aret-tiles.pages.dev/terrain/
+      # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
+      ARET_JWKS_PATH: /run/aret/jwks.public.json
+      ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
+    volumes:
+      - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
     ports:
       - "127.0.0.1:8083:8080"
     depends_on:
@@ -236,8 +241,14 @@ services:
       # Made-up rain for testing on a dry day: `WEATHER_DEMO=1 docker compose up -d weather`.
       # Fetches and saves nothing; every credit says DEMO. Back to real data: `docker compose up -d weather`
       WEATHER_DEMO: ${WEATHER_DEMO:-}
+      # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
+      ARET_JWKS_PATH: /run/aret/jwks.public.json
+      ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
+      # Signs the radar's tile links, which the map loads without the login header
+      RADAR_LINK_SECRET: ${RADAR_LINK_SECRET:?run scripts/dev-env.sh}
     volumes:
       - weather-data:/data
+      - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
     ports:
       - "127.0.0.1:8084:8080"
     restart: unless-stopped

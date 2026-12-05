@@ -31,17 +31,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("weather", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
     let region: Region = from_env(region::REGION_ENV, Region::default())?;
+    // Kratos's public keys check the session JWT on every call (ARET_JWKS_PATH, ARET_JWT_ISSUER)
+    let verifier = std::sync::Arc::new(aret_auth::JwtVerifier::try_from_env()?);
+    let link_secret = std::env::var(radar::LINK_SECRET_ENV).unwrap_or_default();
+    if link_secret.len() < 32 {
+        return Err(format!(
+            "{} must be at least 32 characters (run scripts/dev-env.sh)",
+            radar::LINK_SECRET_ENV
+        )
+        .into());
+    }
+    let links = radar::TileLinks::new(link_secret.as_bytes());
     let demo_on = std::env::var(demo::DEMO_ENV)
         .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"));
     if demo_on {
         // Made-up weather: nothing fetched, nothing saved, every credit says DEMO
-        let state = aret_weather::AppState::demo(region);
+        let state = aret_weather::AppState::demo(region, links);
         tokio::spawn(demo::run(
             region,
             std::sync::Arc::clone(&state.radar),
             std::sync::Arc::clone(&state.forecast),
         ));
-        let app = server::base_router(&config).merge(aret_weather::router(state));
+        let app = server::base_router(&config).merge(aret_weather::router(state, verifier));
         server::serve(app, &config).await?;
         return Ok(());
     }
@@ -77,7 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // Serve at once; the radar list is empty and forecasts answer 503 until the first fetch
-    let state = aret_weather::AppState::new(region, refresh);
+    let state = aret_weather::AppState::new(region, refresh, links);
     tokio::spawn(radar::run_updates(
         RadarSource::try_new(&radar_url)?,
         region,
@@ -93,7 +104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store,
     ));
 
-    let app = server::base_router(&config).merge(aret_weather::router(state));
+    let app = server::base_router(&config).merge(aret_weather::router(state, verifier));
     server::serve(app, &config).await?;
     Ok(())
 }
