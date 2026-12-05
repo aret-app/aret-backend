@@ -63,7 +63,7 @@ pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
         ("y" = u32, Path, description = "Row (from the north)"),
     ),
     responses(
-        (status = 200, description = "256-pixel PNG; never changes, cached for 2 hours", body = Vec<u8>, content_type = "image/png"),
+        (status = 200, description = "256-pixel PNG; never changes, cached for 2 hours on the device", body = Vec<u8>, content_type = "image/png"),
         (status = 204, description = "No tile there: outside the region or the zooms"),
         (status = 404, description = "No such frame (older than 2 hours)", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
@@ -77,7 +77,8 @@ pub async fn radar_tile(
         Some(Some(png)) => Ok((
             [
                 (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=7200, immutable"),
+                // Private: for logged-in users only, so no shared cache (e.g. Cloudflare) may keep it
+                (header::CACHE_CONTROL, "private, max-age=7200, immutable"),
             ],
             Body::from(png),
         )

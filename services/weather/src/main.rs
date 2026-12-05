@@ -31,6 +31,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("weather", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
     let region: Region = from_env(region::REGION_ENV, Region::default())?;
+    // Kratos's public keys check the session JWT on every call (ARET_JWKS_PATH, ARET_JWT_ISSUER)
+    let verifier = std::sync::Arc::new(aret_auth::JwtVerifier::try_from_env()?);
     let demo_on = std::env::var(demo::DEMO_ENV)
         .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"));
     if demo_on {
@@ -41,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::sync::Arc::clone(&state.radar),
             std::sync::Arc::clone(&state.forecast),
         ));
-        let app = server::base_router(&config).merge(aret_weather::router(state));
+        let app = server::base_router(&config).merge(aret_weather::router(state, verifier));
         server::serve(app, &config).await?;
         return Ok(());
     }
@@ -93,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         store,
     ));
 
-    let app = server::base_router(&config).merge(aret_weather::router(state));
+    let app = server::base_router(&config).merge(aret_weather::router(state, verifier));
     server::serve(app, &config).await?;
     Ok(())
 }

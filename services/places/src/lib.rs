@@ -19,8 +19,11 @@ pub mod tours;
 
 use std::sync::Arc;
 
+use aret_auth::{AuthenticatedUser, JwtVerifier};
+use aret_common::openapi::BearerAuth;
 use axum::Router;
 use axum::extract::FromRef;
+use axum::middleware;
 use axum::routing::{get, post};
 use sqlx::PgPool;
 
@@ -86,14 +89,14 @@ impl AppState {
     }
 }
 
-/// The places API as OpenAPI 3.1, generated from the handlers and [`schema`] (spec §6.3). Public:
-/// no login. Every answer carries the OpenStreetMap credit and licence (`data`).
+/// The places API as OpenAPI 3.1, generated from the handlers and [`schema`] (spec §6.3). Every
+/// call needs a login. Every answer carries the OpenStreetMap credit and licence (`data`).
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
         title = "aret-places",
         description = "Place search, pre-built routes, tours and route planning \
-        from Aret's own OpenStreetMap catalogue (ADR-0017, ADR-0006). No login."
+        from Aret's own OpenStreetMap catalogue (ADR-0017, ADR-0006). Every call needs a login."
     ),
     paths(
         api::search_places,
@@ -106,12 +109,15 @@ impl AppState {
         plan::plan_route,
         plan::plan_gpx,
     ),
-    components(schemas(aret_common::error::ProblemDetails))
+    components(schemas(aret_common::error::ProblemDetails)),
+    modifiers(&BearerAuth),
+    security(("bearer" = []))
 )]
 pub struct ApiDoc;
 
-/// The search API routes, ready to merge into the service's base router. Public: no login.
-pub fn router(state: AppState) -> Router {
+/// The search API routes, ready to merge into the service's base router. Every route needs a
+/// logged-in user (401 otherwise), checked with `verifier`.
+pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
     Router::new()
         .route("/v1/places", get(api::search_places))
         .route("/v1/routes", get(api::routes_near))
@@ -122,5 +128,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/plan/gpx", post(plan::plan_gpx))
         .route("/v1/tours/detail", get(api::tour_detail))
         .route("/v1/tours/gpx", get(api::tour_gpx))
+        // Every route needs a logged-in user: a valid session JWT, checked here with Kratos's keys
+        .route_layer(middleware::from_extractor_with_state::<AuthenticatedUser, _>(verifier))
         .with_state(state)
 }

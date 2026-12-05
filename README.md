@@ -180,8 +180,9 @@ Check: after a sign-up, `curl -s '127.0.0.1:8222/jsz?streams=true' | jq '.accoun
 
 ## Place and route search (aret-places)
 "Search a place → see the routes to it" (ADR-0017, aret-backend#24), answered from **our own copy** of
-OpenStreetMap: no search ever calls Overpass, Nominatim or another third-party service. **Public, no
-login** (reference data, ODbL); every answer has `data.attribution`, `data.license` and the data's dates.
+OpenStreetMap: no search ever calls Overpass, Nominatim or another third-party service. **Every call
+needs a login** (`Authorization: Bearer <session JWT>`, 401 otherwise); every answer has
+`data.attribution`, `data.license` and the data's dates (reference data, ODbL).
 
 | Route | What it does |
 |---|---|
@@ -320,10 +321,13 @@ in production.
 | [Radar-DPC](https://dpc-radar.readthedocs.io) (Protezione Civile), public WMTS, layer `radar:sri` | Rain radar: surface rainfall intensity, radar + rain gauges, ~1 km | 12 tiles (zoom 5–8 over the region) every 5 min; 2 h kept | CC BY-SA, "Radar-DPC, Dipartimento della Protezione Civile" |
 | [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | ~300 grid points (0.1°) every 3 h (12 h in Compose): ~2,400 calls a day, free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
 
+**Every call needs a login** (session JWT, 401 otherwise), radar tiles included: the app's map sends the
+login header with them, so tiles are `Cache-Control: private` (kept on the device, never by a shared cache).
+
 | Endpoint | What |
 |---|---|
 | `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), the colour `legend` (mm/h → colour), credit |
-| `GET /v1/radar/{frame}/{z}/{x}/{y}` | One PNG tile, repainted in Aret's blue rain scale; never changes, cached 2 h. 204 outside the region |
+| `GET /v1/radar/{frame}/{z}/{x}/{y}` | One PNG tile, repainted in Aret's blue rain scale; never changes, cached 2 h on the device. 204 outside the region |
 | `GET /v1/forecast?lat=&lon=` | Hourly rain for 48 h at the nearest grid point; 404 outside the region, 503 until the first fetch |
 | `POST /v1/route` | `{points: [[lon, lat, ele?]…], start, pace, walking_min?, length_m?}` → every 500 m: distance, arrival, rain, chance, storm; plus `rain_likely_from` (chance ≥ 50 %) and `storm_risk_from` |
 
