@@ -355,7 +355,7 @@ services:
   # Access). It shares the `edge` network with the gateway and Beszel only: it can't reach the
   # databases, Kratos's admin API or NATS. Off unless the profile is on (COMPOSE_PROFILES=tunnel).
   cloudflared:
-    image: cloudflare/cloudflared:2026.11.1
+    image: cloudflare/cloudflared:2026.11.2
     profiles: ["tunnel"]
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
