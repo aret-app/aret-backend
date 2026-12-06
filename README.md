@@ -135,6 +135,22 @@ cookies as third-party and drops them). Kratos's browser pages (`ui_url`, only r
 emails) point there too. The developer tools in the app's dev build show service health, the session JWT
 and a log of its calls.
 
+## Maps (all of Italy)
+aret-maps builds all of Italy on GitHub every month and publishes it as a release `italy-YYYY-MM-DD`: the
+basemap (`italy.pmtiles`, ~1.6 GB) and Valhalla's routing graph (`valhalla_tiles.tar`, ~2.3 GB). A server only
+downloads it, with aret-infra's [`server/fetch-maps.sh`](https://github.com/aret-app/aret-infra/blob/main/server/fetch-maps.sh)
+(checksums checked, the files in use replaced only when complete):
+
+```bash
+../aret-infra/server/fetch-maps.sh /srv/aret/maps      # or ./dev/maps locally
+docker compose restart routing places
+```
+
+- **Basemap:** places-svc serves it as `GET /api/places/v1/maps/{z}/{x}/{y}`, vector tiles behind the login
+  like every API, read from the file on demand (`ARET_MAPS_FOLDER` in `.env`, `./dev/maps` by default; 503
+  until downloaded). Its own rate limit: 3,000 tiles a minute per address.
+- **Routing graph:** `ARET_ROUTING_DIR=<maps folder>/routing` in `.env`; Valhalla reads the graph as it is.
+
 ## Closed beta: testers' accounts
 On the servers sign-up is closed (`ARET_SIGNUP_OPEN=false` in `.env`): the team creates each tester's
 account and sends them the credentials. Their username is a Pokémon name, a pseudonym that says nothing

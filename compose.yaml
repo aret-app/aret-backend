@@ -222,8 +222,12 @@ services:
       # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
       ARET_JWT_ISSUER: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
+      # The basemap of all of Italy (README, "Maps"), served as /v1/maps/{z}/{x}/{y}; 503 until
+      # downloaded
+      ARET_MAPS_DIR: /maps
     volumes:
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
+      - ${ARET_MAPS_FOLDER:-./dev/maps}:/maps:ro
     ports:
       - "127.0.0.1:8083:8080"
     depends_on:

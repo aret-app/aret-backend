@@ -6,7 +6,7 @@ use std::time::Duration;
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
 use aret_places::catalogue::{self, Source};
-use aret_places::{db, plan, terrain};
+use aret_places::{db, maps, plan, terrain};
 
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8083;
@@ -36,7 +36,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var(terrain::TERRAIN_ENV).unwrap_or_else(|_| terrain::DEFAULT_TERRAIN.to_owned());
     let terrain = terrain::Terrain::new(&terrain_location)?;
     tracing::info!(routing = routing.is_some(), terrain = %terrain_location, "route planning");
-    let state = aret_places::AppState::new(pool.clone()).with_planning(routing, terrain);
+    // The basemap of all of Italy, if downloaded (aret-infra server/fetch-maps.sh); map tiles answer
+    // 503 without it
+    let basemap = match std::env::var(maps::MAPS_DIR_ENV) {
+        Ok(dir) => maps::Basemap::open(std::path::Path::new(&dir)).await?,
+        Err(_) => None,
+    };
+    tracing::info!(basemap = basemap.is_some(), "maps");
+    let state = aret_places::AppState::new(pool.clone())
+        .with_planning(routing, terrain)
+        .with_basemap(basemap);
     // Serve at once; searches answer 503 until the first catalogue is loaded. One task: load a new
     // catalogue, then build the tours' trail network for it, never both at once (together they were
     // the memory peak at startup)

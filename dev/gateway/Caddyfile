@@ -63,8 +63,18 @@
 			events 60
 			window 1m
 		}
+		# Map tiles: panning and zooming load dozens at once; read straight from the basemap file and
+		# kept a day by the device
+		zone map_tiles {
+			match {
+				path /api/places/v1/maps/*
+			}
+			key {client_ip}
+			events 3000
+			window 1m
+		}
 		# Radar tiles: an animation loads 24 frames × a few tiles at once; cheap (from memory) and
-		# cached by the browser and, in production, the CDN
+		# kept by the device
 		zone radar_tiles {
 			match {
 				path /api/weather/v1/radar/*
@@ -77,7 +87,7 @@
 		zone api {
 			match {
 				path /api/* /kratos/*
-				not path /api/weather/v1/radar/*
+				not path /api/weather/v1/radar/* /api/places/v1/maps/*
 			}
 			key {client_ip}
 			events 300
