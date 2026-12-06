@@ -1800,7 +1800,7 @@
                 "format": "double"
               }
             },
-            "description": "[longitude, latitude] of the start, the waypoints in order, and the destination (for a round\ntrip, the last point is where you turn back)."
+            "description": "[longitude, latitude] of the start, the waypoints in order, and the destination (for a round\ntrip, the last point is where you turn back): 2 to 8 points."
           },
           "round_trip": {
             "type": "boolean",
