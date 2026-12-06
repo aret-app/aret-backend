@@ -330,6 +330,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
             "storms": "orange",
             "floods": null,
             "landslides": "yellow",
+            "distance_m": 0.0,
         }])
     );
     assert_eq!(rain["alerts_data"]["license"], "CC BY 4.0");

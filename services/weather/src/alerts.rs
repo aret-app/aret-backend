@@ -14,7 +14,10 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 use geo::BoundingRect;
+use geo::Distance;
+use geo::Euclidean;
 use geo::Intersects;
+use geo::MapCoords;
 use serde::Deserialize;
 use time::Date;
 use time::Month;
@@ -31,6 +34,10 @@ pub const REPO: &str = "pcm-dpc/DPC-Bollettini-Criticita-Idrogeologica-Idraulica
 pub const GITHUB_API: &str = "https://api.github.com";
 /// Where GitHub serves the files themselves.
 pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
+/// Zones closer to the route than this count too: a storm doesn't stop at an alert zone's border.
+pub const MARGIN_M: f64 = 5_000.0;
+/// Metres in a degree of latitude (a sphere of 6,371 km): plenty for distances of a few km.
+const METRES_PER_DEGREE: f64 = 111_195.0;
 /// How often to look for a new bulletin: it comes once a day, sometimes corrected later.
 const CHECK_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -113,8 +120,9 @@ impl AlertCache {
         days.retain(|&day, _| day >= date);
     }
 
-    /// The alerts on the zones `points` crosses, for every day in Italy from `start` to `end`;
-    /// and whether a bulletin covers all those days (false: the absence of alerts says nothing).
+    /// The alerts on the zones `points` crosses or passes within [`MARGIN_M`] of, for every day in
+    /// Italy from `start` to `end`; and whether a bulletin covers all those days (false: the
+    /// absence of alerts says nothing).
     pub fn on_route(
         &self,
         points: &[Point],
@@ -125,6 +133,27 @@ impl AlertCache {
         let Some(line_bounds) = line.bounding_rect() else {
             return (Vec::new(), false);
         };
+        // Metres on a flat map around the route's latitude, and the box within the margin
+        let lat_cos = line_bounds.center().y.to_radians().cos();
+        let to_metres = |c: geo::Coord<f64>| geo::Coord {
+            x: c.x * METRES_PER_DEGREE * lat_cos,
+            y: c.y * METRES_PER_DEGREE,
+        };
+        let line_m = line.map_coords(to_metres);
+        let (margin_lon, margin_lat) = (
+            MARGIN_M / (METRES_PER_DEGREE * lat_cos),
+            MARGIN_M / METRES_PER_DEGREE,
+        );
+        let near = geo::Rect::new(
+            (
+                line_bounds.min().x - margin_lon,
+                line_bounds.min().y - margin_lat,
+            ),
+            (
+                line_bounds.max().x + margin_lon,
+                line_bounds.max().y + margin_lat,
+            ),
+        );
         let days = self.days.read().expect("alert cache lock");
         let mut alerts = Vec::new();
         let mut checked = true;
@@ -134,18 +163,27 @@ impl AlertCache {
                 None => checked = false,
                 Some(bulletin) => {
                     for zone in &bulletin.zones {
-                        let crosses =
-                            zone.bounds.intersects(&line_bounds) && zone.area.intersects(&line);
-                        if let (true, Some(level)) = (crosses, zone.level()) {
-                            alerts.push(RouteAlert {
-                                date: date.to_string(),
-                                zone: zone.name.clone(),
-                                level,
-                                storms: zone.storms,
-                                floods: zone.floods,
-                                landslides: zone.landslides,
-                            });
+                        let Some(level) = zone.level() else { continue };
+                        if !zone.bounds.intersects(&near) {
+                            continue;
                         }
+                        let distance_m = if zone.area.intersects(&line) {
+                            0.0
+                        } else {
+                            Euclidean.distance(&zone.area.map_coords(to_metres), &line_m)
+                        };
+                        if distance_m > MARGIN_M {
+                            continue;
+                        }
+                        alerts.push(RouteAlert {
+                            date: date.to_string(),
+                            zone: zone.name.clone(),
+                            level,
+                            storms: zone.storms,
+                            floods: zone.floods,
+                            landslides: zone.landslides,
+                            distance_m: (distance_m / 100.0).round() * 100.0,
+                        });
                     }
                 }
             }
@@ -522,9 +560,18 @@ mod tests {
         assert_eq!(alerts[0].date, "2026-12-06");
         assert_eq!(alerts[0].level, AlertLevel::Orange);
 
-        // Only in Versilia: no alert, and the bulletin was checked
+        assert_eq!(alerts[0].distance_m, 0.0);
+
+        // In Versilia, 0.05° (4 km) from Garfagnana's border: within the margin, with its distance
         let versilia = walk(&[(10.15, 44.05), (10.18, 44.08)]);
-        assert_eq!(cache.on_route(&versilia, start, end), (Vec::new(), true));
+        let (alerts, checked) = cache.on_route(&versilia, start, end);
+        assert!(checked);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].zone, "Serchio-Garfagnana-Lima");
+        assert_eq!(alerts[0].distance_m, 4_000.0);
+        // 0.2° (16 km) away: nothing, and the bulletin was checked
+        let far = walk(&[(10.3, 44.05), (10.32, 44.06)]);
+        assert_eq!(cache.on_route(&far, start, end), (Vec::new(), true));
 
         // The next day has no bulletin: nothing listed, and not checked
         let next_day = datetime!(2026-12-07 08:00 UTC);

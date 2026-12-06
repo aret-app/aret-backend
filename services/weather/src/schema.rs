@@ -88,6 +88,9 @@ pub struct RouteAlert {
     pub floods: Option<AlertLevel>,
     /// For landslides and flash floods (idrogeologico), if any.
     pub landslides: Option<AlertLevel>,
+    /// How far the route passes from the zone, metres (rounded to 100): 0 when it enters it.
+    /// Zones up to 5 km away are listed, as storms don't stop at a zone's border.
+    pub distance_m: f64,
 }
 
 /// One radar picture.
@@ -253,8 +256,8 @@ pub struct RouteRainAnswer {
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
-    /// Protezione Civile alerts (yellow or higher) on the zones the route crosses, for each day of
-    /// the hike. Show every one; an empty list never means safe weather.
+    /// Protezione Civile alerts (yellow or higher) on the zones the route crosses or passes within
+    /// 5 km of, for each day of the hike. Show every one; an empty list never means safe weather.
     pub alerts: Vec<RouteAlert>,
     /// Whether a bulletin covers every day of the hike. False (after tomorrow, or none fetched
     /// yet): the absence of alerts says nothing, so say the alerts aren't known yet.

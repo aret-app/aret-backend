@@ -144,7 +144,7 @@ pub async fn forecast(
 #[utoipa::path(post, path = "/v1/route", tag = "weather", request_body = RouteRainRequest,
     description = "Arrival times every 500 m along the route (DIN 33466 times scaled by the \
         hiker's pace) with the forecast for each hour of arrival, and the Protezione Civile alerts \
-        on the zones it crosses on the day of the hike. Absence of rain or of alerts in the answer \
+        on the zones it crosses or passes within 5 km of on the day of the hike. Absence of rain or of alerts in the answer \
         never means it will stay dry or safe.",
     responses(
         (status = 200, description = "Samples along the route", body = RouteRainAnswer),
