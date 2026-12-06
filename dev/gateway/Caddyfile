@@ -9,24 +9,39 @@
 #   /api/places/*    → aret-places
 #   /api/weather/*   → aret-weather
 #
+# Two entrances, the same routes:
+#   :8080  published on 127.0.0.1 (compose.yaml): this machine, and the home test server's LAN
+#   :8081  never published: the Cloudflare tunnel's (cloudflared → gateway:8081), and only there is
+#          Cloudflare's client-address header trusted, so nobody else can fake their address
+#
 # Rate limits: one address sending too many requests gets 429 Too Many Requests with Retry-After
-# (sliding window, per client IP). Behind the Cloudflare tunnel, {client_ip} is the hiker's address
-# from Cloudflare's header, not the tunnel's (global options below).
+# (sliding window, per client IP: the hiker's, from Cloudflare's header, behind the tunnel).
 {
 	admin off
 	auto_https off
 	order rate_limit before basic_auth
-	# Behind the Cloudflare tunnel (compose.yaml, profile `tunnel`) every request comes from the
-	# cloudflared container: take the hiker's address from Cloudflare's header, so rate limits apply
-	# per hiker. Only private addresses (the tunnel container, this machine) are trusted with it.
-	servers {
+	# The tunnel's entrance: every request comes from the cloudflared container, so take the
+	# hiker's address from Cloudflare's header and rate limits apply per hiker. :8080 never trusts
+	# it: anyone could send that header there.
+	servers :8081 {
 		trusted_proxies static private_ranges
 		client_ip_headers Cf-Connecting-Ip
 	}
 }
 
-:8080 {
+:8080, :8081 {
 	encode zstd gzip
+
+	# Every answer is JSON or a redirect: nothing here should ever run as a page, be framed or sniffed
+	# as another type. HSTS only takes effect over https (Cloudflare's), browsers ignore it on http.
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
 
 	rate_limit {
 		# Password guessing and account spam: login, registration, recovery, verification, settings

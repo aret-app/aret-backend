@@ -351,7 +351,7 @@ services:
   # Cloudflare Tunnel (README, "Internet access"): the only way in from the internet. It dials out
   # to Cloudflare, so no port is opened on the router and the server's address stays hidden;
   # requests come back through it. Its public hostnames are set on Cloudflare's tunnel page:
-  # api.<domain> → http://gateway:8080, status.<domain> → http://beszel:8090 (behind Cloudflare
+  # api.<domain> → http://gateway:8081 (the tunnel-only entrance), status.<domain> → http://beszel:8090 (behind Cloudflare
   # Access). It shares the `edge` network with the gateway and Beszel only: it can't reach the
   # databases, Kratos's admin API or NATS. Off unless the profile is on (COMPOSE_PROFILES=tunnel).
   cloudflared:

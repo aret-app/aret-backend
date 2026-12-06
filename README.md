@@ -107,15 +107,18 @@ the `edge` network with the gateway and Beszel only, never with the databases, K
 
 1. On Cloudflare's dashboard (Zero Trust → Networks → Tunnels), create a tunnel of type *Cloudflared* and
    copy its token into `.env` as `CLOUDFLARE_TUNNEL_TOKEN=`.
-2. Add its public hostnames: `api.<domain>` → HTTP `gateway:8080`; `status.<domain>` → HTTP `beszel:8090`.
+2. Add its public hostnames: `api.<domain>` → HTTP `gateway:8081` (the tunnel-only entrance, never
+   published); `status.<domain>` → HTTP `beszel:8090`.
 3. Protect `status.<domain>` with **Cloudflare Access** (an application allowing only your email: a
    one-time code before the page loads), so Beszel's login page isn't open to the internet.
 4. In `.env`: `COMPOSE_PROFILES=tunnel`, `ARET_PUBLIC_URL=https://api.<domain>` (Kratos's links and
    the login's issuer) and `BESZEL_URL=https://status.<domain>`. Then `docker compose up -d`; the tunnel
    comes back after every reboot.
 
-The gateway trusts Cloudflare's `Cf-Connecting-Ip` header from private addresses only (the tunnel
-container), so rate limits apply per hiker. The ports in this file stay on 127.0.0.1: nothing else on
+The gateway trusts Cloudflare's `Cf-Connecting-Ip` header only on `:8081`, which no port publishes
+and only the tunnel uses, so rate limits apply per hiker and nobody can fake an address on `:8080`.
+Every answer carries protective headers (`nosniff`, no framing, a CSP that runs nothing, HSTS over
+https). The ports in this file stay on 127.0.0.1: nothing else on
 the network reaches the stack. Close everything at once: `docker compose stop cloudflared`.
 
 ## Gateway and the app (local only)
