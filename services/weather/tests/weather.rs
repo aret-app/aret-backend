@@ -208,11 +208,12 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, _) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
-    // One radar frame: 12 tiles from zoom 5 to 8
+    // One radar frame: zoom 7 fetched (2 tiles over the pilot region), zooms 5 and 6 made from it
     let source = RadarSource::try_new(&format!("http://{wmts}/wmts")).expect("client");
     let now = radar::on_step(OffsetDateTime::now_utc());
     let frame = source.frame(&region, now).await.expect("frame");
-    assert_eq!(frame.tiles.len(), 12);
+    assert_eq!(region.tiles(7).len(), 2);
+    assert_eq!(frame.tiles.len(), 6);
     state.radar.push(frame);
 
     let (_, body) = call(&app, get_json("/v1/radar")).await;
@@ -240,13 +241,13 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
                 .replace("{y}", &y.to_string())
         )
     };
-    let (status, png) = call(&app, get_json(&tile(8, 135, 92))).await;
+    let (status, png) = call(&app, get_json(&tile(7, 67, 46))).await;
     assert_eq!(status, StatusCode::OK);
     // Repainted in Aret's blue scale; the veil dropped
     let mut expected = aret_weather::palette::rain_rgba(30.0).to_vec();
     expected.extend([0, 0, 0, 0]);
     assert_eq!(pixels(&png), expected);
-    let (status, _) = call(&app, get_json(&tile(8, 200, 92))).await;
+    let (status, _) = call(&app, get_json(&tile(7, 100, 46))).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "outside the region");
     let (status, _) = call(&app, get_json("/v1/radar/200001010000/8/135/92")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -470,4 +471,47 @@ async fn demo_mode_says_so_everywhere() {
     let (_, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     let forecast: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(forecast["data"]["license"], "none");
+}
+
+#[tokio::test]
+async fn the_radar_is_fetched_only_while_someone_looks() {
+    // A fake Radar-DPC that counts the tiles it serves
+    let served = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&served);
+    let wmts = serve(Router::new().route(
+        "/wmts",
+        get(move |query: Query<HashMap<String, String>>| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            fake_tile(query)
+        }),
+    ))
+    .await;
+    let region = Region::default();
+    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    tokio::spawn(radar::run_updates(
+        RadarSource::try_new(&format!("http://{wmts}/wmts")).expect("client"),
+        region,
+        Arc::clone(&state.radar),
+        None,
+    ));
+    let app = app(state);
+
+    // Nobody looks: nothing is fetched
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(served.load(Ordering::SeqCst), 0);
+
+    // The first look wakes it and waits for the fresh frame: only zoom 7's tiles are fetched
+    let (status, body) = call(&app, get_json("/v1/radar")).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(list["frames"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        (list["min_zoom"].clone(), list["max_zoom"].clone()),
+        (json!(5), json!(7))
+    );
+    assert_eq!(served.load(Ordering::SeqCst), region.tiles(7).len());
+
+    // Looking again within the hour doesn't fetch again within the same 5 minutes
+    call(&app, get_json("/v1/radar")).await;
+    assert_eq!(served.load(Ordering::SeqCst), region.tiles(7).len());
 }
