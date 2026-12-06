@@ -88,7 +88,8 @@ curl -s -X POST "127.0.0.1:4433/self-service/registration?flow=$FLOW" \
 ## Monitoring
 **[Beszel](https://beszel.dev)** at **http://127.0.0.1:8090**: the status, CPU, memory and network of every
 container and of the machine, with history. Its agent finds the containers by itself through Docker's socket,
-so a new service shows up without any setup. The dashboard is for you only: never expose it to the internet.
+so a new service shows up without any setup. The dashboard is for you only: reach it from the internet only
+through the tunnel behind Cloudflare Access ("Internet access" below), never with an open port.
 
 Once, after the first `docker compose up -d`:
 1. Open http://127.0.0.1:8090 and create the admin account (it's only for this dashboard).
@@ -97,6 +98,25 @@ Once, after the first `docker compose up -d`:
 3. `docker compose up -d beszel-agent`: the machine and its containers appear within a minute.
 
 Without the key the agent just keeps retrying; the rest of the stack doesn't depend on it.
+
+## Internet access (Cloudflare Tunnel)
+For a server on the internet (the home test server, production): **[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)**,
+the `cloudflared` service (profile `tunnel`). It dials out to Cloudflare, so no port is opened on the
+router or the server's firewall and its address stays hidden; Cloudflare's free plan covers it. It shares
+the `edge` network with the gateway and Beszel only, never with the databases, Kratos's admin API or NATS.
+
+1. On Cloudflare's dashboard (Zero Trust → Networks → Tunnels), create a tunnel of type *Cloudflared* and
+   copy its token into `.env` as `CLOUDFLARE_TUNNEL_TOKEN=`.
+2. Add its public hostnames: `api.<domain>` → HTTP `gateway:8080`; `status.<domain>` → HTTP `beszel:8090`.
+3. Protect `status.<domain>` with **Cloudflare Access** (an application allowing only your email: a
+   one-time code before the page loads), so Beszel's login page isn't open to the internet.
+4. In `.env`: `COMPOSE_PROFILES=tunnel`, `ARET_PUBLIC_URL=https://api.<domain>` (Kratos's links and
+   the login's issuer) and `BESZEL_URL=https://status.<domain>`. Then `docker compose up -d`; the tunnel
+   comes back after every reboot.
+
+The gateway trusts Cloudflare's `Cf-Connecting-Ip` header from private addresses only (the tunnel
+container), so rate limits apply per hiker. The ports in this file stay on 127.0.0.1: nothing else on
+the network reaches the stack. Close everything at once: `docker compose stop cloudflared`.
 
 ## Gateway and the app (local only)
 **http://127.0.0.1:8080**, started with the stack: every API on one address, like the production
@@ -476,7 +496,8 @@ Rules (all tested end to end):
 | `KRATOS_ADMIN_URL` | — (required by aret-identity) | Kratos admin API, e.g. `http://127.0.0.1:4434`; private network only |
 | `ARET_KRATOS_WEBHOOK_SECRET` | — (required by aret-identity) | Shared secret of the Kratos web hook, ≥ 32 characters (`KRATOS_WEBHOOK_SECRET` in `.env`) |
 | `ARET_JWKS_PATH` | `dev/secrets/jwks.public.json` | Public keys that verify Kratos session JWTs (services with login) |
-| `ARET_JWT_ISSUER` | `http://127.0.0.1:8080/kratos/` | Expected `iss` of session JWTs: Kratos's public URL |
+| `ARET_PUBLIC_URL` | `http://127.0.0.1:8080` | Compose: the gateway's public address. Kratos's public URL and the JWT issuer are `<it>/kratos/` |
+| `ARET_JWT_ISSUER` | `http://127.0.0.1:8080/kratos/` | Expected `iss` of session JWTs: Kratos's public URL (Compose sets it from `ARET_PUBLIC_URL`) |
 
 Never commit secrets: use a git-ignored `.env` and commit only `.env.example`.
 
