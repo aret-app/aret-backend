@@ -371,7 +371,7 @@ in production.
 | Source | What | How often | Licence and credit |
 |---|---|---|---|
 | [Radar-DPC](https://dpc-radar.readthedocs.io) (Protezione Civile), public WMTS, layer `radar:sri` | Rain radar: surface rainfall intensity, radar + rain gauges, ~1 km | Zoom 7 only (2 tiles for the pilot region, 35 for all of Italy) every 5 min **while someone uses the radar** (an hour after the last look; the first look after a pause waits for a fresh frame); zooms 5–6 made from it, keeping the heaviest rain; 2 h kept | CC BY-SA, "Radar-DPC, Dipartimento della Protezione Civile" |
-| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | 54 grid points (0.3°, about 30 km) every 6 h (12 h in Compose): ~220 calls a day; all of Italy would be 1,722 points, 6,888 calls a day; free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
+| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | A 0.15° grid (about 15 km), **land points only** (`services/weather/data/italy-land-points.txt`), every 12 h: the pilot region 109 points, ~220 calls a day; all of Italy 1,810 points, 3,620 calls a day; free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
 
 **Every call needs a login** (session JWT, 401 otherwise), radar tiles included: the app's map sends the
 login header with them, so tiles are `Cache-Control: private` (kept on the device, never by a shared cache).
@@ -516,7 +516,7 @@ Rules (all tested end to end):
 | `NATS_URL` (aret-tracks) | — (required) | Same as above: tracks purges on `user.deleted` |
 | `PLACES_CATALOGUE` | `https://aret-tiles.pages.dev/catalogue/` | aret-places: catalogue URL or local folder |
 | `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
-| `WEATHER_FORECAST_REFRESH_HOURS` | `6` | aret-weather: hours between Open-Meteo fetches, 1–24 (Compose: `12`) |
+| `WEATHER_FORECAST_REFRESH_HOURS` | `12` | aret-weather: hours between Open-Meteo fetches, 1–24 |
 | `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (Compose: `1500`) |
 | `WEATHER_DEMO` | unset | aret-weather: `1` serves made-up weather for testing (never in production) |
 | `WEATHER_REGION` / `RADAR_WMTS` / `OPEN_METEO_URL` | pilot box / Radar-DPC / Open-Meteo | aret-weather: area and sources |

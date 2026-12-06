@@ -1,8 +1,8 @@
 //! Rain forecast: Open-Meteo (CC BY 4.0, free for non-commercial use under 10,000 calls a day).
 //!
-//! weather-svc fetches hourly rain for a 0.3° grid (about 30 km) over the region every 6 hours (one
-//! call per grid point: 54 points for the pilot region; 1,722 points and 6,888 calls a day for all
-//! of Italy) and answers every question from that copy, so no hiker's position ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute
+//! weather-svc fetches hourly rain for a 0.15° grid (about 15 km) over the region every 12 hours,
+//! only at the points on Italian land ([`LAND_POINTS`]: one call each, 1,810 for all of Italy, 3,620
+//! calls a day) and answers every question from that copy, so no hiker's position ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute
 //! hourly values, so the answers are hourly too: finer steps would only be interpolation.
 //!
 //! The number of calls never depends on the number of hikers, and three safeguards keep it down
@@ -27,11 +27,11 @@ pub const FORECAST_ENV: &str = "OPEN_METEO_URL";
 /// Open-Meteo's public API.
 pub const DEFAULT_FORECAST: &str = "https://api.open-meteo.com";
 /// Grid spacing in degrees: about 8 km east–west and 11 km north–south here.
-pub const GRID_STEP: f64 = 0.3;
+pub const GRID_STEP: f64 = 0.15;
 /// Environment variable: hours between fetches (1–24).
 pub const REFRESH_ENV: &str = "WEATHER_FORECAST_REFRESH_HOURS";
 /// How often the grid is fetched again by default: the models behind it run every 3 to 12 hours.
-pub const DEFAULT_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
+pub const DEFAULT_REFRESH: Duration = Duration::from_secs(12 * 60 * 60);
 /// First wait after a failed fetch; it doubles with each failure in a row.
 const RETRY: Duration = Duration::from_secs(10 * 60);
 /// Grid points per request.
@@ -82,6 +82,26 @@ impl Hour {
     }
 }
 
+/// The grid points on Italian land, and the nearest one to every corner of its coastline (so coasts and
+/// islands of any size have one), as `i j` lines: the point at `i` × [`GRID_STEP`] E, `j` × it N.
+/// Made by `data/italy-land-points.py` from the Protezione Civile's alert zones.
+pub const LAND_POINTS: &str = include_str!("../data/italy-land-points.txt");
+
+/// [`LAND_POINTS`] as grid indices.
+fn land() -> &'static std::collections::HashSet<(i64, i64)> {
+    static LAND: std::sync::OnceLock<std::collections::HashSet<(i64, i64)>> =
+        std::sync::OnceLock::new();
+    LAND.get_or_init(|| {
+        LAND_POINTS
+            .lines()
+            .filter_map(|line| {
+                let (i, j) = line.split_once(' ')?;
+                Some((i.parse().ok()?, j.parse().ok()?))
+            })
+            .collect()
+    })
+}
+
 /// The forecast for the whole grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Grid {
@@ -95,7 +115,8 @@ pub struct Grid {
     pub rows: usize,
     /// End of each hour (unix seconds); the same for every point.
     pub times: Vec<i64>,
-    /// Per point (row by row from the south-west), per hour.
+    /// Per point (row by row from the south-west), per hour; empty at the points not fetched (sea,
+    /// neighbouring countries).
     pub hours: Vec<Vec<Hour>>,
     /// When it was fetched.
     #[serde(with = "time::serde::rfc3339")]
@@ -123,17 +144,64 @@ impl Grid {
         (lon0, lat0, columns, rows)
     }
 
-    /// The grid point nearest to `lon`, `lat`, if inside the grid.
+    /// Which points of the grid over `region` are fetched: those on Italian land ([`LAND_POINTS`]).
+    /// A region with none of them (outside Italy) has every point fetched.
+    pub fn fetched(region: &Region) -> Vec<bool> {
+        let (lon0, lat0, columns, rows) = Self::points(region);
+        let (i0, j0) = (
+            (lon0 / GRID_STEP).round() as i64,
+            (lat0 / GRID_STEP).round() as i64,
+        );
+        let land = land();
+        let mask: Vec<bool> = (0..rows)
+            .flat_map(|row| {
+                (0..columns)
+                    .map(move |column| land.contains(&(i0 + column as i64, j0 + row as i64)))
+            })
+            .collect();
+        if mask.contains(&true) {
+            mask
+        } else {
+            vec![true; mask.len()]
+        }
+    }
+
+    /// The grid point nearest to `lon`, `lat` that has a forecast: the nearest point, or on a coast
+    /// the nearest of its neighbours on land. `None` outside the grid or far out at sea.
     pub fn nearest(&self, lon: f64, lat: f64) -> Option<GridPoint> {
-        let column = ((lon - self.lon0) / GRID_STEP).round();
-        let row = ((lat - self.lat0) / GRID_STEP).round();
-        if column < 0.0 || row < 0.0 {
-            return None;
+        let column = ((lon - self.lon0) / GRID_STEP).round() as i64;
+        let row = ((lat - self.lat0) / GRID_STEP).round() as i64;
+        let mut candidates: Vec<(f64, usize, usize)> = Vec::new();
+        for (d_column, d_row) in [
+            (0, 0),
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (-1, 1),
+            (1, -1),
+            (1, 1),
+        ] {
+            let (c, r) = (column + d_column, row + d_row);
+            if c < 0 || r < 0 || c as usize >= self.columns || r as usize >= self.rows {
+                continue;
+            }
+            let (c, r) = (c as usize, r as usize);
+            if self
+                .hours
+                .get(r * self.columns + c)
+                .is_some_and(Vec::is_empty)
+            {
+                continue; // not fetched: sea
+            }
+            let (x, y) = (
+                self.lon0 + c as f64 * GRID_STEP,
+                self.lat0 + r as f64 * GRID_STEP,
+            );
+            candidates.push(((x - lon).powi(2) + (y - lat).powi(2), c, r));
         }
-        let (column, row) = (column as usize, row as usize);
-        if column >= self.columns || row >= self.rows {
-            return None;
-        }
+        let (_, column, row) = candidates.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
         Some(GridPoint {
             index: row * self.columns + column,
             lon: round_3(self.lon0 + column as f64 * GRID_STEP),
@@ -164,10 +232,12 @@ impl Grid {
             && (columns, rows) == (self.columns, self.rows)
     }
 
-    /// Calls a fetch over `region` costs: one per grid point.
+    /// Calls a fetch over `region` costs: one per point fetched ([`Self::fetched`]).
     pub fn cost(region: &Region) -> u32 {
-        let (_, _, columns, rows) = Self::points(region);
-        (columns * rows) as u32
+        Self::fetched(region)
+            .iter()
+            .filter(|&&fetched| fetched)
+            .count() as u32
     }
 }
 
@@ -249,6 +319,7 @@ impl ForecastSource {
     pub async fn grid(&self, region: &Region, calls: &mut Calls) -> Result<Grid, ForecastError> {
         calls.check(Grid::cost(region))?;
         let (lon0, lat0, columns, rows) = Grid::points(region);
+        let fetched = Grid::fetched(region);
         let coordinates: Vec<(f64, f64)> = (0..rows)
             .flat_map(|row| {
                 (0..columns).map(move |column| {
@@ -258,6 +329,8 @@ impl ForecastSource {
                     )
                 })
             })
+            .zip(&fetched)
+            .filter_map(|(point, &fetched)| fetched.then_some(point))
             .collect();
         let mut times: Option<Vec<i64>> = None;
         let mut hours = Vec::with_capacity(coordinates.len());
@@ -301,6 +374,18 @@ impl ForecastSource {
                 hours.len()
             )));
         }
+        // Back on the whole grid: the points not fetched stay empty
+        let mut answered = hours.into_iter();
+        let hours: Vec<Vec<Hour>> = fetched
+            .iter()
+            .map(|&fetched| {
+                if fetched {
+                    answered.next().unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
         Ok(Grid {
             lon0,
             lat0,
@@ -477,7 +562,7 @@ pub(crate) mod tests {
 
     use time::macros::datetime;
 
-    /// A 3 × 2 grid from 9.9 E, 44.1 N with three hours ending 12:00, 13:00, 14:00 UTC.
+    /// A 3 × 2 grid from 9.9 E, 44.1 N (0.15° apart) with three hours ending 12:00, 13:00, 14:00 UTC.
     pub(crate) fn grid(hours: Vec<Vec<Hour>>) -> Grid {
         let noon = datetime!(2026-08-01 12:00 UTC).unix_timestamp();
         Grid {
@@ -495,7 +580,7 @@ pub(crate) mod tests {
     fn waits_longer_after_each_failure() {
         let refresh = DEFAULT_REFRESH;
         let minutes = |failures| retry_wait(failures, refresh, None).as_secs() / 60;
-        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 360]);
+        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 720]);
         // Open-Meteo's Retry-After wins when longer
         assert_eq!(
             retry_wait(1, refresh, Some(Duration::from_secs(3600))),
@@ -510,11 +595,14 @@ pub(crate) mod tests {
     #[test]
     fn the_pilot_grid_covers_the_region() {
         let (lon0, lat0, columns, rows) = Grid::points(&Region::default());
-        assert!((lon0 - 9.0).abs() < 1e-9 && (lat0 - 43.2).abs() < 1e-9);
+        assert!((lon0 - 9.15).abs() < 1e-9 && (lat0 - 43.35).abs() < 1e-9);
         assert!(lon0 + (columns - 1) as f64 * GRID_STEP >= 11.38);
         assert!(lat0 + (rows - 1) as f64 * GRID_STEP >= 44.45);
-        assert_eq!(columns * rows, 54);
-        // All of Italy, every 6 hours, stays below Open-Meteo's free 10,000 calls a day
+        assert_eq!(columns * rows, 144);
+        // The Ligurian Sea off Livorno isn't fetched
+        let pilot = Grid::cost(&Region::default());
+        assert!((100..144).contains(&pilot), "{pilot}");
+        // All of Italy, its land and islands only, every 12 hours: under our daily cap
         let italy = Region {
             west: 6.6,
             south: 35.4,
@@ -522,24 +610,32 @@ pub(crate) mod tests {
             north: 47.1,
         };
         let refreshes_a_day = 24 / (DEFAULT_REFRESH.as_secs() / 3600) as u32;
-        assert_eq!(Grid::cost(&italy), 1_722);
-        assert!(Grid::cost(&italy) * refreshes_a_day < 10_000);
-        assert_eq!(Grid::cost(&Region::default()), (columns * rows) as u32);
+        assert_eq!(Grid::cost(&italy), 1_810);
+        assert!(Grid::cost(&italy) * refreshes_a_day < crate::budget::DEFAULT_DAILY_CALLS);
+        // Outside Italy (no land point): every point, so another region still works
+        let elsewhere = Region {
+            west: 0.0,
+            south: 50.0,
+            east: 0.5,
+            north: 50.3,
+        };
+        assert!(Grid::fetched(&elsewhere).iter().all(|&fetched| fetched));
+
         let small = Region {
             west: 9.91,
             south: 44.11,
-            east: 10.49,
-            north: 44.39,
+            east: 10.19,
+            north: 44.24,
         };
         assert!(grid(vec![]).covers(&small));
         assert!(!grid(vec![]).covers(&Region::default()));
-        // A grid saved before the step became 0.3° (0.1°: 23 × 13 from 9.2 E, 43.3 N) is fetched
-        // again, not read with the new step
+        // A grid saved with the 0.3° step (9 × 6 from 9.0 E, 43.2 N) is fetched again, not read
+        // with the new step
         let old = Grid {
-            lon0: 9.2,
-            lat0: 43.3,
-            columns: 23,
-            rows: 13,
+            lon0: 9.0,
+            lat0: 43.2,
+            columns: 9,
+            rows: 6,
             ..grid(vec![])
         };
         assert!(!old.covers(&Region::default()));
@@ -547,13 +643,24 @@ pub(crate) mod tests {
 
     #[test]
     fn finds_the_nearest_point_and_the_hour() {
-        let grid = grid(vec![vec![Hour::default(); 3]; 6]);
-        let point = grid.nearest(10.24, 44.36).expect("inside");
-        assert_eq!((point.index, point.lon, point.lat), (4, 10.2, 44.4));
-        assert_eq!(grid.nearest(9.7, 44.1), None);
-        assert_eq!(grid.nearest(9.9, 44.6), None);
+        let full = grid(vec![vec![Hour::default(); 3]; 6]);
+        let point = full.nearest(10.04, 44.27).expect("inside");
+        assert_eq!((point.index, point.lon, point.lat), (4, 10.05, 44.25));
+        assert_eq!(full.nearest(9.6, 44.1), None);
+        assert_eq!(full.nearest(9.9, 44.6), None);
+
+        // On a coast the nearest point is at sea (not fetched): the nearest neighbour on land
+        let mut hours = vec![vec![Hour::default(); 3]; 6];
+        hours[4] = Vec::new();
+        let coast = grid(hours);
+        let point = coast.nearest(10.04, 44.27).expect("a neighbour");
+        assert_eq!((point.index, point.lon, point.lat), (3, 9.9, 44.25));
+        // Far out at sea: nothing
+        let sea = grid(vec![Vec::new(); 6]);
+        assert_eq!(sea.nearest(10.04, 44.27), None);
 
         // Values cover the hour before each time
+        let grid = full;
         assert_eq!(grid.hour_index(datetime!(2026-08-01 11:00:01 UTC)), Some(0));
         assert_eq!(grid.hour_index(datetime!(2026-08-01 12:00 UTC)), Some(0));
         assert_eq!(grid.hour_index(datetime!(2026-08-01 12:30 UTC)), Some(1));
