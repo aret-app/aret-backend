@@ -123,7 +123,7 @@ pub struct ForecastHour {
 /// `GET /v1/forecast`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ForecastAnswer {
-    /// Longitude of the forecast grid point used (0.1° grid).
+    /// Longitude of the forecast grid point used (0.3° grid, about 30 km).
     pub lon: f64,
     /// Latitude of the forecast grid point used.
     pub lat: f64,

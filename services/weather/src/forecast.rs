@@ -1,8 +1,8 @@
 //! Rain forecast: Open-Meteo (CC BY 4.0, free for non-commercial use under 10,000 calls a day).
 //!
-//! weather-svc fetches hourly rain for a 0.1° grid over the region every 3 hours (one call per grid
-//! point: about 300 points, 2,400 calls a day) and answers every question from that copy, so no
-//! hiker's position ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute
+//! weather-svc fetches hourly rain for a 0.3° grid (about 30 km) over the region every 6 hours (one
+//! call per grid point: 54 points for the pilot region; 1,722 points and 6,888 calls a day for all
+//! of Italy) and answers every question from that copy, so no hiker's position ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute
 //! hourly values, so the answers are hourly too: finer steps would only be interpolation.
 //!
 //! The number of calls never depends on the number of hikers, and three safeguards keep it down
@@ -27,11 +27,11 @@ pub const FORECAST_ENV: &str = "OPEN_METEO_URL";
 /// Open-Meteo's public API.
 pub const DEFAULT_FORECAST: &str = "https://api.open-meteo.com";
 /// Grid spacing in degrees: about 8 km east–west and 11 km north–south here.
-pub const GRID_STEP: f64 = 0.1;
+pub const GRID_STEP: f64 = 0.3;
 /// Environment variable: hours between fetches (1–24).
 pub const REFRESH_ENV: &str = "WEATHER_FORECAST_REFRESH_HOURS";
 /// How often the grid is fetched again by default: the models behind it run every 3 to 12 hours.
-pub const DEFAULT_REFRESH: Duration = Duration::from_secs(3 * 60 * 60);
+pub const DEFAULT_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
 /// First wait after a failed fetch; it doubles with each failure in a row.
 const RETRY: Duration = Duration::from_secs(10 * 60);
 /// Grid points per request.
@@ -477,12 +477,12 @@ pub(crate) mod tests {
 
     use time::macros::datetime;
 
-    /// A 3 × 2 grid from 10.0 E, 44.0 N with three hours ending 12:00, 13:00, 14:00 UTC.
+    /// A 3 × 2 grid from 9.9 E, 44.1 N with three hours ending 12:00, 13:00, 14:00 UTC.
     pub(crate) fn grid(hours: Vec<Vec<Hour>>) -> Grid {
         let noon = datetime!(2026-08-01 12:00 UTC).unix_timestamp();
         Grid {
-            lon0: 10.0,
-            lat0: 44.0,
+            lon0: 9.9,
+            lat0: 44.1,
             columns: 3,
             rows: 2,
             times: vec![noon, noon + 3600, noon + 7200],
@@ -495,7 +495,7 @@ pub(crate) mod tests {
     fn waits_longer_after_each_failure() {
         let refresh = DEFAULT_REFRESH;
         let minutes = |failures| retry_wait(failures, refresh, None).as_secs() / 60;
-        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 180]);
+        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 360]);
         // Open-Meteo's Retry-After wins when longer
         assert_eq!(
             retry_wait(1, refresh, Some(Duration::from_secs(3600))),
@@ -510,31 +510,48 @@ pub(crate) mod tests {
     #[test]
     fn the_pilot_grid_covers_the_region() {
         let (lon0, lat0, columns, rows) = Grid::points(&Region::default());
-        assert!((lon0 - 9.2).abs() < 1e-9 && (lat0 - 43.3).abs() < 1e-9);
+        assert!((lon0 - 9.0).abs() < 1e-9 && (lat0 - 43.2).abs() < 1e-9);
         assert!(lon0 + (columns - 1) as f64 * GRID_STEP >= 11.38);
         assert!(lat0 + (rows - 1) as f64 * GRID_STEP >= 44.45);
-        assert!(
-            columns * rows * 8 < 3_000,
-            "calls a day stay far below 10,000"
-        );
+        assert_eq!(columns * rows, 54);
+        // All of Italy, every 6 hours, stays below Open-Meteo's free 10,000 calls a day
+        let italy = Region {
+            west: 6.6,
+            south: 35.4,
+            east: 18.6,
+            north: 47.1,
+        };
+        let refreshes_a_day = 24 / (DEFAULT_REFRESH.as_secs() / 3600) as u32;
+        assert_eq!(Grid::cost(&italy), 1_722);
+        assert!(Grid::cost(&italy) * refreshes_a_day < 10_000);
         assert_eq!(Grid::cost(&Region::default()), (columns * rows) as u32);
         let small = Region {
-            west: 10.0,
-            south: 44.0,
-            east: 10.19,
-            north: 44.09,
+            west: 9.91,
+            south: 44.11,
+            east: 10.49,
+            north: 44.39,
         };
         assert!(grid(vec![]).covers(&small));
         assert!(!grid(vec![]).covers(&Region::default()));
+        // A grid saved before the step became 0.3° (0.1°: 23 × 13 from 9.2 E, 43.3 N) is fetched
+        // again, not read with the new step
+        let old = Grid {
+            lon0: 9.2,
+            lat0: 43.3,
+            columns: 23,
+            rows: 13,
+            ..grid(vec![])
+        };
+        assert!(!old.covers(&Region::default()));
     }
 
     #[test]
     fn finds_the_nearest_point_and_the_hour() {
         let grid = grid(vec![vec![Hour::default(); 3]; 6]);
-        let point = grid.nearest(10.14, 44.06).expect("inside");
-        assert_eq!((point.index, point.lon, point.lat), (4, 10.1, 44.1));
-        assert_eq!(grid.nearest(9.9, 44.0), None);
-        assert_eq!(grid.nearest(10.0, 44.2), None);
+        let point = grid.nearest(10.24, 44.36).expect("inside");
+        assert_eq!((point.index, point.lon, point.lat), (4, 10.2, 44.4));
+        assert_eq!(grid.nearest(9.7, 44.1), None);
+        assert_eq!(grid.nearest(9.9, 44.6), None);
 
         // Values cover the hour before each time
         assert_eq!(grid.hour_index(datetime!(2026-08-01 11:00:01 UTC)), Some(0));
