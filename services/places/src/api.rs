@@ -260,11 +260,14 @@ pub async fn routes_near(
     };
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "WITH p AS (SELECT ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography AS g) \
-         SELECT {SUMMARY_COLUMNS}, ST_Distance(geom::geography, p.g) AS distance_m \
-         FROM routes, p \
-         WHERE ST_DWithin(geom::geography, p.g, $3) \
-         ORDER BY ST_Distance(geom::geography, p.g) > $4, duration_min NULLS LAST, length_m \
+        // Distances in metres on geom_m (migration 0003), each computed once
+        "WITH p AS (SELECT ST_Transform(ST_SetSRID(ST_MakePoint($1, $2), 4326), 3035) AS g), \
+         near AS ( \
+             SELECT {SUMMARY_COLUMNS}, ST_Distance(geom_m, p.g) AS distance_m \
+             FROM routes, p \
+             WHERE ST_DWithin(geom_m, p.g, $3)) \
+         SELECT * FROM near \
+         ORDER BY distance_m > $4, duration_min NULLS LAST, length_m \
          LIMIT 50"
     )))
     .bind(point.0)

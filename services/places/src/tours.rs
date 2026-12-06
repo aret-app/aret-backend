@@ -170,6 +170,9 @@ pub fn tours(
         if tours.len() >= limit {
             break;
         }
+        if network::distance(start.position, place) < 1.0 {
+            continue; // the place is this car park or village itself: nothing to walk
+        }
         let too_close = tours
             .iter()
             .any(|t| network::distance(t.start.position, start.position) < DISTINCT_STARTS_M);
@@ -434,7 +437,11 @@ pub fn walking_minutes(length_m: f64, ascent_m: f64, descent_m: f64) -> u32 {
     let horizontal_h = length_m / 4000.0;
     let vertical_h = ascent_m / 300.0 + descent_m / 500.0;
     let hours = horizontal_h.max(vertical_h) + horizontal_h.min(vertical_h) / 2.0;
-    ((hours * 60.0 / 5.0).round() * 5.0) as u32
+    // Never "0 min" for a walk that exists: the shortest is 5 (the rain forecast refuses 0)
+    let steps = (hours * 12.0)
+        .round()
+        .max(if hours > 0.0 { 1.0 } else { 0.0 });
+    (steps * 5.0) as u32
 }
 
 #[cfg(test)]
@@ -527,5 +534,27 @@ mod tests {
     fn walking_time_is_din_33466() {
         // 1 km and +450 m: 1.5 h + 0.25 h / 2 = 1 h 37.5 → 1 h 40
         assert_eq!(walking_minutes(1000.0, 450.0, 0.0), 100);
+        // 100 m from a car park: 1.5 minutes
+        assert_eq!(walking_minutes(100.0, 5.0, 0.0), 5);
+        assert_eq!(walking_minutes(0.0, 0.0, 0.0), 0);
+    }
+
+    #[test]
+    fn no_tour_from_the_place_to_itself() {
+        // A car park 40 m off the path, reached from its foot: searched for itself, it gave a
+        // "tour" of a few metres that took 0 minutes
+        let network = Network::build(&[straight(1, (10.3, 44.0), 5, 500.0, 50.0)]);
+        let car_park = Access {
+            kind: AccessKind::CarPark,
+            position: (10.3005, 44.001),
+            ..village(&network, (10.3, 44.0), "Piglionico")
+        };
+        let alone = std::slice::from_ref(&car_park);
+        assert!(tours(&network, alone, car_park.position, 200.0, 6).is_empty());
+        // From elsewhere, the same car park is still a start
+        assert_eq!(
+            tours(&network, &[car_park], (10.3, 44.004), 200.0, 6).len(),
+            1
+        );
     }
 }
