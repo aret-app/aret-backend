@@ -262,10 +262,10 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     assert_eq!(status, StatusCode::OK);
     let forecast: Value = serde_json::from_slice(&body).expect("json");
-    // The nearest point of the 0.3° grid (9.0 E + 0.3 k)
+    // The nearest point of the 0.15° grid on land (Garfagnana)
     assert_eq!(
         (forecast["lon"].clone(), forecast["lat"].clone()),
-        (json!(10.2), json!(44.1))
+        (json!(10.35), json!(44.1))
     );
     assert!(
         forecast["hours"]

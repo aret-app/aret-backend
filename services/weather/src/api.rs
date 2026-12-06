@@ -98,7 +98,7 @@ pub struct ForecastQuery {
 
 /// `GET /v1/forecast?lat=&lon=`: hourly rain at the grid point nearest to a place.
 #[utoipa::path(get, path = "/v1/forecast", tag = "weather", params(ForecastQuery),
-    description = "Hourly rain for the next 48 hours at the forecast grid point (0.3°, about 30 km) nearest to \
+    description = "Hourly rain for the next 48 hours at the forecast grid point on land (0.15°, about 15 km) nearest to \
         the place. Values cover the hour before each time.",
     responses(
         (status = 200, description = "The forecast", body = ForecastAnswer),
