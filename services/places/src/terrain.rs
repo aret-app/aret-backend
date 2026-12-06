@@ -2,18 +2,16 @@
 //! CC BY 4.0), for routes planned on the fly. The same model as the catalogue's profiles, so a
 //! planned route and a tour over the same trail climb the same metres.
 //!
-//! Tiles are fetched from `TERRAIN_TILES` (default `https://aret-tiles.pages.dev/terrain/`) or read
-//! from a local folder, and the most recent ones kept in memory (1 MB each).
+//! Tiles are read from `terrain.pmtiles` in the maps folder ([`crate::maps`]), the file the map's
+//! relief comes from, and the most recent ones kept in memory (1 MB each).
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
-/// Environment variable: URL (ending in `/`) or folder of the terrain tiles.
-pub const TERRAIN_ENV: &str = "TERRAIN_TILES";
-/// Where aret-maps publishes them.
-pub const DEFAULT_TERRAIN: &str = "https://aret-tiles.pages.dev/terrain/";
+use pmtiles::TileCoord;
+
+use crate::maps::Reader;
+
 /// The zoom read: the most detailed one built (~14 m per pixel).
 pub const ZOOM: u8 = 12;
 /// Pixels per tile side.
@@ -31,7 +29,7 @@ type Cache = (HashMap<(u32, u32), Option<Heights>>, VecDeque<(u32, u32)>);
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum TerrainError {
-    /// Download or file read failed.
+    /// Reading the file failed.
     #[error("terrain tile {0}: {1}")]
     Read(String, String),
     /// Not a 512 × 512 RGB(A) PNG.
@@ -39,46 +37,33 @@ pub enum TerrainError {
     Format(String, String),
 }
 
-/// Where the tiles come from.
-#[derive(Debug, Clone)]
-enum Source {
-    Url(String, reqwest::Client),
-    Folder(PathBuf),
-}
-
 /// Terrain tiles with a small cache. Cheap to share (`Arc`).
-#[derive(Debug)]
+#[derive(Default)]
 pub struct Terrain {
-    source: Source,
+    /// `terrain.pmtiles`; `None` until downloaded: no elevation then.
+    tiles: Option<Arc<Reader>>,
     cache: tokio::sync::Mutex<Cache>,
 }
 
+impl std::fmt::Debug for Terrain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Terrain")
+            .field("tiles", &self.tiles.is_some())
+            .finish()
+    }
+}
+
 impl Terrain {
-    /// From a URL (`http…`, ending in `/`) or a folder holding `{z}/{x}/{y}.png`.
-    pub fn new(location: &str) -> Result<Self, TerrainError> {
-        let source = if location.starts_with("http://") || location.starts_with("https://") {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .user_agent("aret places-svc (+https://github.com/aret-app/aret-backend)")
-                .build()
-                .map_err(|error| TerrainError::Read(location.to_owned(), error.to_string()))?;
-            let base = if location.ends_with('/') {
-                location.to_owned()
-            } else {
-                format!("{location}/")
-            };
-            Source::Url(base, client)
-        } else {
-            Source::Folder(PathBuf::from(location))
-        };
-        Ok(Self {
-            source,
-            cache: tokio::sync::Mutex::new((HashMap::new(), VecDeque::new())),
-        })
+    /// From the terrain tiles, if downloaded.
+    pub fn new(tiles: Option<Arc<Reader>>) -> Self {
+        Self {
+            tiles,
+            cache: tokio::sync::Mutex::default(),
+        }
     }
 
     /// Elevation in metres at each (longitude, latitude); `None` where there's no tile (outside the
-    /// published area).
+    /// relief's area, or not downloaded).
     pub async fn heights(&self, points: &[(f64, f64)]) -> Result<Vec<Option<f64>>, TerrainError> {
         let mut out = Vec::with_capacity(points.len());
         for &point in points {
@@ -118,24 +103,15 @@ impl Terrain {
     }
 
     async fn read(&self, (x, y): (u32, u32)) -> Result<Option<Vec<u8>>, TerrainError> {
+        let Some(tiles) = &self.tiles else {
+            return Ok(None);
+        };
         let name = format!("{ZOOM}/{x}/{y}.png");
-        match &self.source {
-            Source::Url(base, client) => {
-                let url = format!("{base}{name}");
-                let fail =
-                    |error: reqwest::Error| TerrainError::Read(url.clone(), error.to_string());
-                let response = client.get(&url).send().await.map_err(fail)?;
-                if response.status() == reqwest::StatusCode::NOT_FOUND {
-                    return Ok(None);
-                }
-                let response = response.error_for_status().map_err(fail)?;
-                Ok(Some(response.bytes().await.map_err(fail)?.to_vec()))
-            }
-            Source::Folder(folder) => match tokio::fs::read(folder.join(&name)).await {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(TerrainError::Read(name, error.to_string())),
-            },
+        let coord = TileCoord::new(ZOOM, x, y)
+            .map_err(|e| TerrainError::Read(name.clone(), e.to_string()))?;
+        match tiles.get_tile_decompressed(coord).await {
+            Ok(tile) => Ok(tile.map(|bytes| bytes.to_vec())),
+            Err(error) => Err(TerrainError::Read(name, error.to_string())),
         }
     }
 }
@@ -227,13 +203,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_a_folder_and_misses_outside_it() {
-        let folder = std::env::temp_dir().join(format!("terrain-{}", std::process::id()));
+    async fn reads_the_pmtiles_file_and_misses_outside_it() {
+        let path = std::env::temp_dir().join(format!("terrain-{}.pmtiles", std::process::id()));
         // Pania della Croce's tile
         let ((x, y), _) = pixel((10.3229, 44.0317));
-        std::fs::create_dir_all(folder.join(format!("12/{x}"))).expect("folder");
-        std::fs::write(folder.join(format!("12/{x}/{y}.png")), ramp_png(1500.0)).expect("tile");
-        let terrain = Terrain::new(folder.to_str().expect("utf-8")).expect("terrain");
+        let mut writer = pmtiles::PmTilesWriter::new(pmtiles::TileType::Png)
+            .create(std::fs::File::create(&path).expect("file"))
+            .expect("writer");
+        writer
+            .add_tile(TileCoord::new(ZOOM, x, y).expect("tile"), &ramp_png(1500.0))
+            .expect("add");
+        writer.finalize().expect("finalize");
+        let reader = crate::maps::Reader::new_with_path(&path)
+            .await
+            .expect("open");
+        let terrain = Terrain::new(Some(Arc::new(reader)));
         let found = terrain
             .heights(&[(10.3229, 44.0317), (0.0, 0.0)])
             .await
@@ -243,6 +227,14 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(found[1], None, "no tile there");
-        let _ = std::fs::remove_dir_all(folder);
+        assert_eq!(
+            Terrain::default()
+                .heights(&[(10.3229, 44.0317)])
+                .await
+                .expect("read"),
+            [None],
+            "not downloaded"
+        );
+        let _ = std::fs::remove_file(path);
     }
 }

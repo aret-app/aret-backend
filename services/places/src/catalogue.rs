@@ -1,7 +1,8 @@
 //! Loading the aret-maps catalogue (aret-maps#13): `version.json` plus gzip `routes.geojson.gz` and
-//! `places.geojson.gz`, published weekly at `https://aret-tiles.pages.dev/catalogue/`.
+//! `places.geojson.gz`, from aret-maps' weekly `routes-*` release, downloaded into the maps folder by
+//! aret-infra's `server/fetch-maps.sh` ([`FOLDER`]).
 //!
-//! Each update checks `version.json`; if the files' SHA-256 differ from what is loaded, it downloads
+//! Each update checks `version.json`; if the files' SHA-256 differ from what is loaded, it reads
 //! them, verifies the checksums and replaces all routes and places **in one transaction**: searches
 //! see either the old catalogue or the new one, never half of it. A failed update leaves the old
 //! catalogue in place.
@@ -10,8 +11,7 @@
 //! find drinkable water, so it can't be blamed for a dry or unsafe source.
 
 use std::io::Read;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -19,10 +19,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
-/// Environment variable: the catalogue's URL (ending in `/`) or a local folder with the files.
-pub const CATALOGUE_ENV: &str = "PLACES_CATALOGUE";
-/// Where aret-maps publishes the catalogue.
-pub const DEFAULT_CATALOGUE: &str = "https://aret-tiles.pages.dev/catalogue/";
+/// The catalogue's folder in the maps folder.
+pub const FOLDER: &str = "catalogue";
 
 /// Features inserted per statement.
 const BATCH: usize = 250;
@@ -31,9 +29,9 @@ const BATCH: usize = 250;
 #[must_use]
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogueError {
-    /// Download failed.
-    #[error("downloading {0}: {1}")]
-    Download(String, String),
+    /// Reading a file failed.
+    #[error("reading {0}: {1}")]
+    Read(String, String),
     /// A file doesn't match the checksum in `version.json`.
     #[error("{0}: SHA-256 doesn't match version.json")]
     Checksum(String),
@@ -45,56 +43,12 @@ pub enum CatalogueError {
     Database(#[from] sqlx::Error),
 }
 
-/// Where the catalogue comes from.
-#[derive(Debug, Clone)]
-pub enum Source {
-    /// Published files, e.g. `https://aret-tiles.pages.dev/catalogue/`.
-    Url(String, reqwest::Client),
-    /// A local folder, e.g. `aret-maps/out/catalogue` (development, tests).
-    Folder(PathBuf),
-}
-
-impl Source {
-    /// A URL (`http…`) or a folder path.
-    pub fn parse(location: &str) -> Result<Self, CatalogueError> {
-        if location.starts_with("http://") || location.starts_with("https://") {
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(120))
-                .user_agent("aret places-svc (+https://github.com/aret-app/aret-backend)")
-                .build()
-                .map_err(|error| {
-                    CatalogueError::Download(location.to_owned(), error.to_string())
-                })?;
-            let base = if location.ends_with('/') {
-                location.to_owned()
-            } else {
-                format!("{location}/")
-            };
-            Ok(Self::Url(base, client))
-        } else {
-            Ok(Self::Folder(PathBuf::from(location)))
-        }
-    }
-
-    async fn read(&self, name: &str) -> Result<Vec<u8>, CatalogueError> {
-        match self {
-            Self::Url(base, client) => {
-                let url = format!("{base}{name}");
-                let fail = |error: reqwest::Error| {
-                    CatalogueError::Download(url.clone(), error.to_string())
-                };
-                let response = client.get(&url).send().await.map_err(fail)?;
-                let response = response.error_for_status().map_err(fail)?;
-                Ok(response.bytes().await.map_err(fail)?.to_vec())
-            }
-            Self::Folder(folder) => {
-                let path = folder.join(name);
-                tokio::fs::read(&path).await.map_err(|error| {
-                    CatalogueError::Download(path.display().to_string(), error.to_string())
-                })
-            }
-        }
-    }
+/// One file of the catalogue folder.
+async fn read(folder: &Path, name: &str) -> Result<Vec<u8>, CatalogueError> {
+    let path = folder.join(name);
+    tokio::fs::read(&path)
+        .await
+        .map_err(|error| CatalogueError::Read(path.display().to_string(), error.to_string()))
 }
 
 /// `version.json`.
@@ -139,9 +93,9 @@ pub enum Update {
     Loaded(usize, usize),
 }
 
-/// Loads the catalogue from `source` if it differs from the one in the database.
-pub async fn update(pool: &PgPool, source: &Source) -> Result<Update, CatalogueError> {
-    let raw = source.read("version.json").await?;
+/// Loads the catalogue in `folder` if it differs from the one in the database.
+pub async fn update(pool: &PgPool, folder: &Path) -> Result<Update, CatalogueError> {
+    let raw = read(folder, "version.json").await?;
     let version: Version = serde_json::from_slice(&raw)
         .map_err(|error| CatalogueError::Format("version.json".to_owned(), error.to_string()))?;
 
@@ -155,17 +109,17 @@ pub async fn update(pool: &PgPool, source: &Source) -> Result<Update, CatalogueE
         return Ok(Update::Unchanged);
     }
 
-    let routes_json = read_file(source, &version.files.routes).await?;
-    let places_json = read_file(source, &version.files.places).await?;
+    let routes_json = read_file(folder, &version.files.routes).await?;
+    let places_json = read_file(folder, &version.files.places).await?;
     let routes = features(&routes_json, &version.files.routes)?;
     let places = features(&places_json, &version.files.places)?;
     load(pool, &version, &routes, &places).await?;
     Ok(Update::Loaded(routes.len(), places.len()))
 }
 
-/// Downloads one gzip GeoJSON file, checks its SHA-256 and unpacks it.
-async fn read_file(source: &Source, file: &FileInfo) -> Result<Vec<u8>, CatalogueError> {
-    let compressed = source.read(&file.path).await?;
+/// Reads one gzip GeoJSON file, checks its SHA-256 and unpacks it.
+async fn read_file(folder: &Path, file: &FileInfo) -> Result<Vec<u8>, CatalogueError> {
+    let compressed = read(folder, &file.path).await?;
     let digest: String = Sha256::digest(&compressed)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -289,8 +243,8 @@ async fn load(
 }
 
 /// Loads a new catalogue if there is one, and logs the outcome; on failure the loaded one stays.
-pub async fn check_for_update(pool: &PgPool, source: &Source) {
-    match update(pool, source).await {
+pub async fn check_for_update(pool: &PgPool, folder: &Path) {
+    match update(pool, folder).await {
         Ok(Update::Loaded(routes, places)) => tracing::info!(routes, places, "catalogue loaded"),
         Ok(Update::Unchanged) => tracing::debug!("catalogue unchanged"),
         Err(error) => tracing::warn!(%error, "catalogue update failed; keeping the loaded one"),

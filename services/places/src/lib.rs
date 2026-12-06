@@ -1,9 +1,9 @@
 //! places-svc — place and route search from our own copy of OpenStreetMap (ADR-0017,
 //! aret-backend#24).
 //!
-//! aret-maps builds a catalogue of places and pre-built routes every week and publishes it
-//! (`https://aret-tiles.pages.dev/catalogue/`); [`catalogue`] loads each new build into PostGIS and
-//! [`api`] answers searches from it. No search ever calls a third-party service.
+//! aret-maps builds a catalogue of places and pre-built routes every week, and the servers download it
+//! into the maps folder with the map tiles; [`catalogue`] loads each new build into PostGIS, [`api`]
+//! answers searches from it and [`maps`] serves the tiles. No call ever reaches a third-party service.
 //!
 //! [`db`]: pool and migrations (schema `places`).
 
@@ -39,13 +39,13 @@ pub struct AppState {
     pub routing: Option<Arc<plan::Routing>>,
     /// Elevation for planned routes.
     pub terrain: Arc<terrain::Terrain>,
-    /// The basemap of all of Italy, once downloaded ([`maps`]).
-    pub basemap: Option<Arc<maps::Basemap>>,
+    /// The map tiles downloaded so far ([`maps`]).
+    pub maps: Arc<maps::Maps>,
 }
 
-impl FromRef<AppState> for Option<Arc<maps::Basemap>> {
+impl FromRef<AppState> for Arc<maps::Maps> {
     fn from_ref(state: &AppState) -> Self {
-        state.basemap.clone()
+        Arc::clone(&state.maps)
     }
 }
 
@@ -74,33 +74,29 @@ impl FromRef<AppState> for Arc<api::TourCache> {
 }
 
 impl AppState {
-    /// State with an empty tour cache, no routing engine and the published terrain tiles.
+    /// State with an empty tour cache, no routing engine and no map tiles.
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
             tours: Arc::new(api::TourCache::default()),
             routing: None,
-            terrain: Arc::new(
-                terrain::Terrain::new(terrain::DEFAULT_TERRAIN).expect("a fixed, valid URL"),
-            ),
-            basemap: None,
+            terrain: Arc::new(terrain::Terrain::default()),
+            maps: Arc::new(maps::Maps::default()),
         }
     }
 
-    /// With the basemap, if downloaded.
-    pub fn with_basemap(mut self, basemap: Option<maps::Basemap>) -> Self {
-        self.basemap = basemap.map(Arc::new);
+    /// With the map tiles; planned routes take their elevation from the terrain tiles among them.
+    pub fn with_maps(mut self, maps: maps::Maps) -> Self {
+        self.terrain = Arc::new(terrain::Terrain::new(
+            maps.get(maps::Tileset::Terrain).cloned(),
+        ));
+        self.maps = Arc::new(maps);
         self
     }
 
-    /// With a routing engine for planned routes and the given terrain tiles.
-    pub fn with_planning(
-        mut self,
-        routing: Option<plan::Routing>,
-        terrain: terrain::Terrain,
-    ) -> Self {
+    /// With a routing engine for planned routes.
+    pub fn with_routing(mut self, routing: Option<plan::Routing>) -> Self {
         self.routing = routing.map(Arc::new);
-        self.terrain = Arc::new(terrain);
         self
     }
 }
@@ -111,8 +107,8 @@ impl AppState {
 #[openapi(
     info(
         title = "aret-places",
-        description = "Place search, pre-built routes, tours, route planning and the basemap \
-        from Aret's own OpenStreetMap data (ADR-0017, ADR-0006). Every call needs a login."
+        description = "Place search, pre-built routes, tours, route planning and the map \
+        tiles from Aret's own OpenStreetMap data (ADR-0017, ADR-0006). Every call needs a login."
     ),
     paths(
         api::search_places,
@@ -145,7 +141,7 @@ pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
         .route("/v1/plan/gpx", post(plan::plan_gpx))
         .route("/v1/tours/detail", get(api::tour_detail))
         .route("/v1/tours/gpx", get(api::tour_gpx))
-        .route("/v1/maps/{z}/{x}/{y}", get(maps::tile))
+        .route("/v1/maps/{tileset}/{z}/{x}/{y}", get(maps::tile))
         // Every route needs a logged-in user: a valid session JWT, checked here with Kratos's keys
         .route_layer(middleware::from_extractor_with_state::<AuthenticatedUser, _>(verifier))
         .with_state(state)

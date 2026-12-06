@@ -135,21 +135,27 @@ cookies as third-party and drops them). Kratos's browser pages (`ui_url`, only r
 emails) point there too. The developer tools in the app's dev build show service health, the session JWT
 and a log of its calls.
 
-## Maps (all of Italy)
-aret-maps builds all of Italy on GitHub every month and publishes it as a release `italy-YYYY-MM-DD`: the
-basemap (`italy.pmtiles`, ~1.6 GB) and Valhalla's routing graph (`valhalla_tiles.tar`, ~2.3 GB). A server only
-downloads it, with aret-infra's [`server/fetch-maps.sh`](https://github.com/aret-app/aret-infra/blob/main/server/fetch-maps.sh)
-(checksums checked, the files in use replaced only when complete):
+## Maps
+aret-maps builds the map data on GitHub and publishes it as releases; a server only downloads them, with
+aret-infra's [`server/fetch-maps.sh`](https://github.com/aret-app/aret-infra/blob/main/server/fetch-maps.sh)
+(checksums checked, the files in use replaced only when complete), into one maps folder
+(`ARET_MAPS_FOLDER` in `.env`, `./dev/maps` by default):
+
+| File | From | Used by |
+|---|---|---|
+| `italy.pmtiles` | `italy-*`, monthly | places-svc: the basemap of all of Italy |
+| `routing/valhalla_tiles.tar`, `routing/admins.sqlite` | `italy-*`, monthly | Valhalla (profile `routing`) |
+| `routes.pmtiles`, `terrain.pmtiles` | `routes-*`, weekly | places-svc: the route and relief tiles; elevation of planned routes |
+| `catalogue/` | `routes-*`, weekly | places-svc: routes and places for search and tours |
 
 ```bash
-../aret-infra/server/fetch-maps.sh /srv/aret/maps      # or ./dev/maps locally
+../aret-infra/server/fetch-maps.sh ./dev/maps      # /srv/aret/maps on a server
 docker compose restart routing places
 ```
 
-- **Basemap:** places-svc serves it as `GET /api/places/v1/maps/{z}/{x}/{y}`, vector tiles behind the login
-  like every API, read from the file on demand (`ARET_MAPS_FOLDER` in `.env`, `./dev/maps` by default; 503
-  until downloaded). Its own rate limit: 3,000 tiles a minute per address.
-- **Routing graph:** `ARET_ROUTING_DIR=<maps folder>/routing` in `.env`; Valhalla reads the graph as it is.
+places-svc serves the tiles as `GET /api/places/v1/maps/{basemap|routes|terrain}/{z}/{x}/{y}`, behind the
+login like every API, read from the files on demand (503 until downloaded), with their own rate limit of
+3,000 tiles a minute per address.
 
 ## Closed beta: testers' accounts
 On the servers sign-up is closed (`ARET_SIGNUP_OPEN=false` in `.env`): the team creates each tester's
@@ -266,12 +272,10 @@ needs a login** (`Authorization: Bearer <session JWT>`, 401 otherwise); every an
 `0002_no_water_points.sql` removed the ones already there). Aret can't vouch that a source exists, flows or is
 safe to drink, so it doesn't point hikers to one.
 
-**Data:** aret-maps publishes the catalogue weekly (`https://aret-tiles.pages.dev/catalogue/`: gzip
-GeoJSON + `version.json`). places-svc checks it at start and every 6 hours; a new build is downloaded,
-**verified against its SHA-256**, and replaces the old one **in one transaction**, so searches never see
-half a catalogue and a bad download keeps the old one. Until the first load, searches answer 503.
-`PLACES_CATALOGUE` can also be a local folder, e.g. `aret-maps/out/catalogue` mounted into the container.
-The full pilot catalogue (3,500 routes, 22,000 places) loads in under a minute.
+**Data:** the catalogue in the maps folder (`catalogue/`: gzip GeoJSON + `version.json`, see *Maps*).
+places-svc checks it at start and every 6 hours; a new build is **verified against its SHA-256** and
+replaces the old one **in one transaction**, so searches never see half a catalogue and a bad file keeps
+the old one. Until the first load, searches answer 503.
 
 ### Tours
 What a hiker wants after searching "Monte Sagro": a few complete outings, not the trail network.
@@ -328,7 +332,7 @@ to the start with `round_trip`. `POST /v1/plan/gpx` gives the same route as GPX.
   `road`, `track` or `path`.
 - **Answer:** length, climb, DIN 33466 time, the hardest grade, the line, and **the same detail as a tour**:
   profile every 50 m with positions, difficulty stretch by stretch, climbs, highest/lowest, places passed.
-- **Elevation:** TINITALY from aret-maps' terrain tiles (`TERRAIN_TILES`), smoothed like the catalogue, so a
+- **Elevation:** TINITALY from `terrain.pmtiles` in the maps folder, smoothed like the catalogue, so a
   planned route and a tour over the same trail climb the same metres.
 - **Round trip:** the way back is Valhalla's alternative sharing the least of the way out
   (`shared_back_pct`).
@@ -338,17 +342,12 @@ to the start with `round_trip`. `POST /v1/plan/gpx` gives the same route as GPX.
 Example: Foce del Piglionico → Pania della Croce is 3.9 km, +816 m, 3 h 20, hardest T3; back to the start
 by another way, 7.9 km and 5 h 55.
 
-**Running it locally:** Valhalla is in the Compose profile `routing` and needs aret-maps' cut of the pilot
-region:
-
-```bash
-../aret-maps/scripts/build-routing.sh          # out/routing/pilot.osm.pbf (needs osmium-tool)
-docker compose --profile routing up -d         # first start builds the routing graph (~2 min)
-```
+**Running it locally:** Valhalla is in the Compose profile `routing` and reads the Italy graph from the maps
+folder (*Maps*): `docker compose --profile routing up -d`.
 
 Valhalla runs lean, as planned for a 4 GB server (ADR-0019): no Valhalla elevation data (our elevation comes
-from TINITALY) and a 256 MB tile cache, set by the service's start command in `compose.yaml`. It uses ~60 MB
-for the pilot region.
+from TINITALY) and a 256 MB tile cache, set by the service's start command in `compose.yaml`. It uses under
+100 MB for all of Italy.
 
 The app's **Plan** section adds points from the place search or by tapping the map, reorders and removes
 them, and shows the route with the tour detail card.
@@ -530,7 +529,7 @@ Rules (all tested end to end):
 | `DATABASE_URL` | — (required by aret-tracks, aret-identity) | e.g. `postgres://tracks:<TRACKS_DB_PASSWORD>@127.0.0.1:5432/aret` |
 | `NATS_URL` | — (required by aret-identity) | e.g. `nats://127.0.0.1:4222` |
 | `NATS_URL` (aret-tracks) | — (required) | Same as above: tracks purges on `user.deleted` |
-| `PLACES_CATALOGUE` | `https://aret-tiles.pages.dev/catalogue/` | aret-places: catalogue URL or local folder |
+| `ARET_MAPS_DIR` | — (required by aret-places) | The maps folder (*Maps*); Compose mounts `ARET_MAPS_FOLDER` there |
 | `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
 | `WEATHER_FORECAST_REFRESH_HOURS` | `12` | aret-weather: hours between Open-Meteo fetches, 1–24 |
 | `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (all of Italy needs 3,620) |

@@ -18,8 +18,8 @@ geo.workspace = true
 geo-types.workspace = true
 gpx.workspace = true
 png.workspace = true
-# HTTPS: the catalogue is downloaded from Cloudflare Pages
-reqwest = { workspace = true, features = ["rustls"] }
+# Valhalla, inside the compose network (plain HTTP)
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 utoipa.workspace = true
