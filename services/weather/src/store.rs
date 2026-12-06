@@ -201,7 +201,8 @@ mod tests {
         store.save_grid(&grid).await.expect("save");
         assert_eq!(store.load_grid().await, Some(grid));
 
-        // The pilot region's grid starts at 9.200000000000001 E: still recognised after a round trip
+        // The pilot region's grid corner is computed in floating point: still recognised after a
+        // round trip through JSON
         let region = crate::region::Region::default();
         let (lon0, lat0, columns, rows) = Grid::points(&region);
         let pilot = Grid {

@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use aret_auth::testing::TestKeys;
 use aret_weather::budget::CallBudget;
-use aret_weather::forecast::{Calls, ForecastError, ForecastSource};
+use aret_weather::forecast::{Calls, ForecastError, ForecastSource, Grid};
 use aret_weather::radar::{self, RadarSource};
 use aret_weather::region::Region;
 use aret_weather::store::Store;
@@ -203,9 +203,10 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     assert_eq!(status, StatusCode::OK);
     let forecast: Value = serde_json::from_slice(&body).expect("json");
+    // The nearest point of the 0.3° grid (9.0 E + 0.3 k)
     assert_eq!(
         (forecast["lon"].clone(), forecast["lat"].clone()),
-        (json!(10.3), json!(44.1))
+        (json!(10.2), json!(44.1))
     );
     assert!(
         forecast["hours"]
@@ -277,34 +278,34 @@ async fn never_spends_more_than_the_daily_cap() {
     ));
     let store = Store::try_new(&dir).expect("store");
 
-    // One grid (299 points) fits a cap of 400; a second doesn't, and nothing is sent for it
-    let mut calls = Calls::new(CallBudget::new(400, &[]), Some(store.clone()));
+    // One grid fits a cap of 1.5 grids; a second doesn't, and nothing is sent for it
+    let cost = Grid::cost(&region);
+    let cost_usize = cost as usize;
+    let limit = cost * 3 / 2;
+    let mut calls = Calls::new(CallBudget::new(limit, &[]), Some(store.clone()));
     source.grid(&region, &mut calls).await.expect("first grid");
-    assert_eq!(asked.load(Ordering::SeqCst), 299);
+    assert_eq!(asked.load(Ordering::SeqCst), cost_usize);
     let refused = source.grid(&region, &mut calls).await;
     assert!(
         matches!(
             refused,
-            Err(ForecastError::OverBudget {
-                needed: 299,
-                used: 299,
-                limit: 400
-            })
+            Err(ForecastError::OverBudget { needed, used, limit: refused_at })
+                if needed == cost && used == cost && refused_at == limit
         ),
         "{refused:?}"
     );
     assert_eq!(
         asked.load(Ordering::SeqCst),
-        299,
+        cost_usize,
         "nothing sent over the cap"
     );
 
     // A restart reads what was spent from disk: still refused
     let spent = store.load_calls().await;
-    assert_eq!(spent.iter().map(|&(_, calls)| calls).sum::<u32>(), 299);
-    let mut after_restart = Calls::new(CallBudget::new(400, &spent), Some(store));
+    assert_eq!(spent.iter().map(|&(_, calls)| calls).sum::<u32>(), cost);
+    let mut after_restart = Calls::new(CallBudget::new(limit, &spent), Some(store));
     assert!(source.grid(&region, &mut after_restart).await.is_err());
-    assert_eq!(asked.load(Ordering::SeqCst), 299);
+    assert_eq!(asked.load(Ordering::SeqCst), cost_usize);
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
@@ -332,17 +333,18 @@ async fn reports_open_meteo_asking_to_slow_down() {
         matches!(error, ForecastError::RateLimited(Some(wait)) if wait.as_secs() == 120),
         "{error:?}"
     );
-    // The first batch was counted although it failed, and the fetch stopped there
+    // The first batch (at most 100 points) was counted although it failed, and the fetch stopped
+    let spent = Grid::cost(&Region::default()).min(100);
     let now = OffsetDateTime::now_utc();
     assert!(
         calls
-            .room_at(9_900)
+            .room_at(10_000 - spent)
             .is_some_and(|at| at <= OffsetDateTime::now_utc()),
-        "9,900 more still fit: only 100 were spent"
+        "the rest still fits: only the first batch was spent"
     );
     assert!(
         calls
-            .room_at(9_901)
+            .room_at(10_000 - spent + 1)
             .is_some_and(|at| at > now + time::Duration::hours(23))
     );
 }
