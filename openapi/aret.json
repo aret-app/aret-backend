@@ -1140,7 +1140,7 @@
           "weather"
         ],
         "summary": "`POST /v1/route`: when the hiker reaches each point of a route, and the forecast there then.",
-        "description": "Arrival times every 500 m along the route (DIN 33466 times scaled by the hiker's pace) with the forecast for each hour of arrival. Absence of rain in the answer never means it will stay dry.",
+        "description": "Arrival times every 500 m along the route (DIN 33466 times scaled by the hiker's pace) with the forecast for each hour of arrival, and the Protezione Civile alerts on the zones it crosses on the day of the hike. Absence of rain or of alerts in the answer never means it will stay dry or safe.",
         "operationId": "route_rain",
         "requestBody": {
           "content": {
@@ -1189,6 +1189,15 @@
   },
   "components": {
     "schemas": {
+      "AlertLevel": {
+        "type": "string",
+        "description": "A Protezione Civile alert level (\"allerta\"), lowest first.",
+        "enum": [
+          "yellow",
+          "orange",
+          "red"
+        ]
+      },
       "Credit": {
         "type": "object",
         "description": "Credit and licence of a data source; shown wherever its data appears.",
@@ -2018,6 +2027,62 @@
           "nearby"
         ]
       },
+      "RouteAlert": {
+        "type": "object",
+        "description": "An alert zone the route crosses, with its alert on a day of the hike.",
+        "required": [
+          "date",
+          "zone",
+          "level"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "The day, in Italy (`YYYY-MM-DD`)."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The alert zone, e.g. \"Serchio-Garfagnana-Lima\"."
+          },
+          "level": {
+            "$ref": "#/components/schemas/AlertLevel",
+            "description": "The highest of its levels."
+          },
+          "storms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AlertLevel",
+                "description": "For storms (temporali), if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "floods": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AlertLevel",
+                "description": "For floods (idraulico), if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "landslides": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AlertLevel",
+                "description": "For landslides and flash floods (idrogeologico), if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "RouteDetail": {
         "allOf": [
           {
@@ -2176,7 +2241,10 @@
           "beyond_forecast",
           "fetched_at",
           "stale",
-          "data"
+          "data",
+          "alerts",
+          "alerts_checked",
+          "alerts_data"
         ],
         "properties": {
           "samples": {
@@ -2230,6 +2298,21 @@
           "data": {
             "$ref": "#/components/schemas/Credit",
             "description": "Source credit."
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteAlert"
+            },
+            "description": "Protezione Civile alerts (yellow or higher) on the zones the route crosses, for each day of\nthe hike. Show every one; an empty list never means safe weather."
+          },
+          "alerts_checked": {
+            "type": "boolean",
+            "description": "Whether a bulletin covers every day of the hike. False (after tomorrow, or none fetched\nyet): the absence of alerts says nothing, so say the alerts aren't known yet."
+          },
+          "alerts_data": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Credit for the alerts."
           }
         }
       },

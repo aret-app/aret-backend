@@ -47,6 +47,49 @@ impl Credit {
     }
 }
 
+/// Protezione Civile's credit for the alert bulletin.
+impl Credit {
+    /// The national bulletin of hydrogeological and hydraulic criticality.
+    pub fn alerts() -> Self {
+        Self {
+            attribution: "Bollettino di criticità nazionale, Dipartimento della Protezione Civile"
+                .to_owned(),
+            license: "CC BY 4.0".to_owned(),
+            url: "https://github.com/pcm-dpc/DPC-Bollettini-Criticita-Idrogeologica-Idraulica"
+                .to_owned(),
+        }
+    }
+}
+
+/// A Protezione Civile alert level ("allerta"), lowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertLevel {
+    /// Allerta gialla.
+    Yellow,
+    /// Allerta arancione.
+    Orange,
+    /// Allerta rossa.
+    Red,
+}
+
+/// An alert zone the route crosses, with its alert on a day of the hike.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RouteAlert {
+    /// The day, in Italy (`YYYY-MM-DD`).
+    pub date: String,
+    /// The alert zone, e.g. "Serchio-Garfagnana-Lima".
+    pub zone: String,
+    /// The highest of its levels.
+    pub level: AlertLevel,
+    /// For storms (temporali), if any.
+    pub storms: Option<AlertLevel>,
+    /// For floods (idraulico), if any.
+    pub floods: Option<AlertLevel>,
+    /// For landslides and flash floods (idrogeologico), if any.
+    pub landslides: Option<AlertLevel>,
+}
+
 /// One radar picture.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct RadarFrame {
@@ -210,4 +253,12 @@ pub struct RouteRainAnswer {
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
+    /// Protezione Civile alerts (yellow or higher) on the zones the route crosses, for each day of
+    /// the hike. Show every one; an empty list never means safe weather.
+    pub alerts: Vec<RouteAlert>,
+    /// Whether a bulletin covers every day of the hike. False (after tomorrow, or none fetched
+    /// yet): the absence of alerts says nothing, so say the alerts aren't known yet.
+    pub alerts_checked: bool,
+    /// Credit for the alerts.
+    pub alerts_data: Credit,
 }
