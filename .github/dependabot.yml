@@ -26,6 +26,11 @@ updates:
     directories: ["/", "/dev/gateway", "/dev/postgres"]
     schedule:
       interval: weekly
+    ignore:
+      # A new major Postgres can't read the old one's data folder (and PostGIS must exist for it):
+      # that upgrade is planned by hand (pg_upgrade or dump and restore), never a weekly merge
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "chore(docker)"
 
