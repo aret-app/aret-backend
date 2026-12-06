@@ -449,3 +449,103 @@ async fn every_call_needs_a_login() {
         );
     }
 }
+
+#[tokio::test]
+async fn serves_the_basemap_behind_the_login() {
+    use std::io::Read;
+
+    // A real PMTiles basemap with one gzip-compressed tile, as Planetiler writes them
+    let dir = std::env::temp_dir().join(format!("aret-maps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("maps folder");
+    let file = std::fs::File::create(dir.join(aret_places::maps::BASEMAP_FILE)).expect("file");
+    let mut writer = pmtiles::PmTilesWriter::new(pmtiles::TileType::Mvt)
+        .tile_compression(pmtiles::Compression::Gzip)
+        .min_zoom(0)
+        .max_zoom(14)
+        .create(file)
+        .expect("writer");
+    let coord = pmtiles::TileCoord::new(7, 67, 46).expect("tile");
+    writer.add_tile(coord, b"a vector tile").expect("add");
+    writer.finalize().expect("finalize");
+
+    // Refused before any query: a pool that never connects is enough
+    let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
+    let keys = TestKeys::generate("test-key");
+    let login = format!(
+        "Bearer {}",
+        keys.token_for("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+    );
+    let basemap = aret_places::maps::Basemap::open(&dir).await.expect("open");
+    assert!(basemap.is_some());
+    let router = aret_places::router(
+        aret_places::AppState::new(pool.clone()).with_basemap(basemap),
+        Arc::new(keys.verifier()),
+    );
+    let call = |uri: &str, login: Option<&str>| {
+        let mut request = Request::get(uri);
+        if let Some(login) = login {
+            request = request.header(AUTHORIZATION, login);
+        }
+        router
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("valid request"))
+    };
+
+    // The tile as stored, gzip-compressed, with the headers the map needs
+    let response = call("/v1/maps/7/67/46", Some(&login))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        headers["content-type"],
+        "application/vnd.mapbox-vector-tile"
+    );
+    assert_eq!(headers["content-encoding"], "gzip");
+    assert_eq!(headers["cache-control"], "private, max-age=86400");
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let mut tile = Vec::new();
+    flate2::read::GzDecoder::new(body.as_ref())
+        .read_to_end(&mut tile)
+        .expect("gzip");
+    assert_eq!(tile, b"a vector tile");
+
+    // No tile there, not a tile, no login
+    let status = |uri: &'static str, login: Option<String>| {
+        let call = &call;
+        async move {
+            call(uri, login.as_deref())
+                .await
+                .expect("response")
+                .status()
+        }
+    };
+    assert_eq!(
+        status("/v1/maps/7/0/0", Some(login.clone())).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        status("/v1/maps/40/0/0", Some(login.clone())).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status("/v1/maps/7/67/46", None).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A server without the basemap yet
+    let (without, login) = logged_in(&pool);
+    let response = without
+        .oneshot(
+            Request::get("/v1/maps/7/67/46")
+                .header(AUTHORIZATION, login)
+                .body(Body::empty())
+                .expect("valid request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}

@@ -59,6 +59,91 @@
         ]
       }
     },
+    "/api/places/v1/maps/{z}/{x}/{y}": {
+      "get": {
+        "tags": [
+          "places"
+        ],
+        "summary": "`GET /v1/maps/{z}/{x}/{y}`: one vector tile of the basemap.",
+        "description": "One vector tile (Mapbox Vector Tile) of the basemap of all of Italy, from OpenStreetMap (ODbL), as stored: gzip-compressed with `Content-Encoding: gzip`. Kept a day by the device; the map changes monthly.",
+        "operationId": "tile",
+        "parameters": [
+          {
+            "name": "z",
+            "in": "path",
+            "description": "Zoom",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "x",
+            "in": "path",
+            "description": "Column",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "y",
+            "in": "path",
+            "description": "Row (from the north)",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tile",
+            "content": {
+              "application/vnd.mapbox-vector-tile": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No tile there: outside the map or its zooms"
+          },
+          "400": {
+            "description": "Not a tile",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The basemap isn't downloaded on this server yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/places/v1/places": {
       "get": {
         "tags": [

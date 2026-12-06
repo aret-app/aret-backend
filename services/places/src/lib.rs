@@ -11,6 +11,7 @@ pub mod api;
 pub mod catalogue;
 pub mod db;
 pub mod detail;
+pub mod maps;
 pub mod network;
 pub mod plan;
 pub mod schema;
@@ -38,6 +39,14 @@ pub struct AppState {
     pub routing: Option<Arc<plan::Routing>>,
     /// Elevation for planned routes.
     pub terrain: Arc<terrain::Terrain>,
+    /// The basemap of all of Italy, once downloaded ([`maps`]).
+    pub basemap: Option<Arc<maps::Basemap>>,
+}
+
+impl FromRef<AppState> for Option<Arc<maps::Basemap>> {
+    fn from_ref(state: &AppState) -> Self {
+        state.basemap.clone()
+    }
 }
 
 impl FromRef<AppState> for Option<Arc<plan::Routing>> {
@@ -74,7 +83,14 @@ impl AppState {
             terrain: Arc::new(
                 terrain::Terrain::new(terrain::DEFAULT_TERRAIN).expect("a fixed, valid URL"),
             ),
+            basemap: None,
         }
+    }
+
+    /// With the basemap, if downloaded.
+    pub fn with_basemap(mut self, basemap: Option<maps::Basemap>) -> Self {
+        self.basemap = basemap.map(Arc::new);
+        self
     }
 
     /// With a routing engine for planned routes and the given terrain tiles.
@@ -95,8 +111,8 @@ impl AppState {
 #[openapi(
     info(
         title = "aret-places",
-        description = "Place search, pre-built routes, tours and route planning \
-        from Aret's own OpenStreetMap catalogue (ADR-0017, ADR-0006). Every call needs a login."
+        description = "Place search, pre-built routes, tours, route planning and the basemap \
+        from Aret's own OpenStreetMap data (ADR-0017, ADR-0006). Every call needs a login."
     ),
     paths(
         api::search_places,
@@ -108,6 +124,7 @@ impl AppState {
         api::tour_gpx,
         plan::plan_route,
         plan::plan_gpx,
+        maps::tile,
     ),
     components(schemas(aret_common::error::ProblemDetails)),
     modifiers(&BearerAuth),
@@ -128,6 +145,7 @@ pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
         .route("/v1/plan/gpx", post(plan::plan_gpx))
         .route("/v1/tours/detail", get(api::tour_detail))
         .route("/v1/tours/gpx", get(api::tour_gpx))
+        .route("/v1/maps/{z}/{x}/{y}", get(maps::tile))
         // Every route needs a logged-in user: a valid session JWT, checked here with Kratos's keys
         .route_layer(middleware::from_extractor_with_state::<AuthenticatedUser, _>(verifier))
         .with_state(state)
