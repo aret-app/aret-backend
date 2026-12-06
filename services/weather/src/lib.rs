@@ -11,6 +11,7 @@
 //! `WEATHER_DATA_DIR` set, the data and the forecast call record are also kept on disk
 //! ([`store`]), so a restart reuses them instead of fetching again.
 
+pub mod alerts;
 pub mod api;
 pub mod budget;
 pub mod demo;
@@ -42,6 +43,8 @@ pub struct AppState {
     pub forecast: Arc<forecast::ForecastCache>,
     /// Made-up weather ([`demo`]): every answer's credit says so.
     pub demo: bool,
+    /// Protezione Civile's alert bulletins of the coming days.
+    pub alerts: Arc<alerts::AlertCache>,
 }
 
 impl AppState {
@@ -52,6 +55,7 @@ impl AppState {
             radar: Arc::default(),
             forecast: Arc::new(forecast::ForecastCache::new(refresh)),
             demo: false,
+            alerts: Arc::default(),
         }
     }
 

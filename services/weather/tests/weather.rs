@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use aret_auth::testing::TestKeys;
+use aret_weather::alerts::AlertSource;
 use aret_weather::budget::CallBudget;
 use aret_weather::forecast::{Calls, ForecastError, ForecastSource, Grid};
 use aret_weather::radar::{self, RadarSource};
@@ -122,6 +123,64 @@ async fn call_as_anyone(app: &Router, request: Request<Body>) -> (StatusCode, Ve
     (status, body.to_vec())
 }
 
+fn route_request(body: &Value) -> Request<Body> {
+    Request::post("/v1/route")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request")
+}
+
+/// A fake GitHub with one Protezione Civile alert bulletin, `name`: its last commit, and both days'
+/// GeoJSON under `/raw`. One zone around 10.3 E, 44.0 N, orange for storms, yellow for landslides.
+fn fake_github(name: &str) -> Router {
+    let repo = aret_weather::alerts::REPO;
+    let files = json!({ "files": [
+        { "filename": format!("files/geojson/{name}_tomorrow.json") },
+        { "filename": "files/preview/whatever.png" },
+    ]});
+    let none = "Assenza di fenomeni significativi prevedibili / NESSUNA ALLERTA";
+    let bulletin = json!({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "properties": {
+                "Nome zona": "Serchio-Garfagnana-Lima",
+                "Per rischio temporali": "Moderata / ALLERTA ARANCIONE",
+                "Per rischio idraulico": none,
+                "Per rischio idrogeologico": "Ordinaria / ALLERTA GIALLA",
+            },
+            "geometry": { "type": "Polygon", "coordinates": [[
+                [10.25, 43.95], [10.35, 43.95], [10.35, 44.1], [10.25, 44.1], [10.25, 43.95]
+            ]]},
+        }],
+    });
+    let days = [
+        format!("{name}_today.json"),
+        format!("{name}_tomorrow.json"),
+    ];
+    Router::new()
+        .route(
+            &format!("/repos/{repo}/commits"),
+            get(|| async { Json(json!([{ "sha": "abc123" }])) }),
+        )
+        .route(
+            &format!("/repos/{repo}/commits/abc123"),
+            get(move || async move { Json(files) }),
+        )
+        .route(
+            &format!("/raw/{repo}/master/files/geojson/{{file}}"),
+            get(
+                move |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                    if days.contains(&file) {
+                        Json(bulletin).into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                },
+            ),
+        )
+}
+
 fn get_json(path: &str) -> Request<Body> {
     Request::get(path).body(Body::empty()).expect("request")
 }
@@ -222,16 +281,12 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
         .collect();
     let start =
         OffsetDateTime::from_unix_timestamp(tomorrow() + 12 * 3600 + 35 * 60).expect("time");
-    let body = json!({
+    let body_json = json!({
         "points": points,
         "start": start.format(&time::format_description::well_known::Rfc3339).expect("format"),
         "pace": 1.5,
     });
-    let request = Request::post("/v1/route")
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("request");
-    let (status, body) = call(&app, request).await;
+    let (status, body) = call(&app, route_request(&body_json)).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let rain: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(rain["duration_min"], 90);
@@ -243,6 +298,43 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
         rain["data"]["attribution"],
         "Weather data by Open-Meteo.com"
     );
+    // No alert bulletin yet: nothing listed, and the app is told alerts aren't known
+    assert_eq!(rain["alerts"], json!([]));
+    assert_eq!(rain["alerts_checked"], false);
+
+    // Protezione Civile's bulletin of today puts the route's zone on orange for storms
+    let issued = aret_weather::alerts::italian_date(OffsetDateTime::now_utc());
+    let name = format!(
+        "{}_1404",
+        issued
+            .format(time::macros::format_description!("[year][month][day]"))
+            .expect("date")
+    );
+    let github = serve(fake_github(&name)).await;
+    let alert_source =
+        AlertSource::try_new(&format!("http://{github}"), &format!("http://{github}/raw"))
+            .expect("client");
+    assert_eq!(alert_source.latest().await.expect("latest"), name);
+    for day in alert_source.bulletins(&name).await.expect("bulletins") {
+        state.alerts.set(day);
+    }
+    let (status, body) = call(&app, route_request(&body_json)).await;
+    assert_eq!(status, StatusCode::OK);
+    let rain: Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(rain["alerts_checked"], true);
+    assert_eq!(
+        rain["alerts"],
+        json!([{
+            "date": aret_weather::alerts::italian_date(start).to_string(),
+            "zone": "Serchio-Garfagnana-Lima",
+            "level": "orange",
+            "storms": "orange",
+            "floods": null,
+            "landslides": "yellow",
+            "distance_m": 0.0,
+        }])
+    );
+    assert_eq!(rain["alerts_data"]["license"], "CC BY 4.0");
 
     let request = Request::post("/v1/route")
         .header("content-type", "application/json")

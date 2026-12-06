@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
+use aret_weather::alerts::{self, AlertSource};
 use aret_weather::budget::{self, CallBudget};
 use aret_weather::demo;
 use aret_weather::forecast::{self, Calls, ForecastSource};
@@ -85,6 +86,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         region,
         std::sync::Arc::clone(&state.radar),
         store.clone(),
+    ));
+    tokio::spawn(alerts::run_updates(
+        AlertSource::try_new(alerts::GITHUB_API, alerts::GITHUB_RAW)?,
+        std::sync::Arc::clone(&state.alerts),
     ));
     tokio::spawn(forecast::run_updates(
         ForecastSource::try_new(&forecast_url)?,

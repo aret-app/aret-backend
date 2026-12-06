@@ -143,8 +143,9 @@ pub async fn forecast(
 /// `POST /v1/route`: when the hiker reaches each point of a route, and the forecast there then.
 #[utoipa::path(post, path = "/v1/route", tag = "weather", request_body = RouteRainRequest,
     description = "Arrival times every 500 m along the route (DIN 33466 times scaled by the \
-        hiker's pace) with the forecast for each hour of arrival. Absence of rain in the answer \
-        never means it will stay dry.",
+        hiker's pace) with the forecast for each hour of arrival, and the Protezione Civile alerts \
+        on the zones it crosses or passes within 5 km of on the day of the hike. Absence of rain or of alerts in the answer \
+        never means it will stay dry or safe.",
     responses(
         (status = 200, description = "Samples along the route", body = RouteRainAnswer),
         (status = 400, description = "Bad points, pace, walking time or length", body = ProblemDetails, content_type = "application/problem+json"),
@@ -197,6 +198,8 @@ pub async fn route_rain(
         .last()
         .zip(last_forecast)
         .is_some_and(|(sample, end)| sample.arrival > end);
+    let end = request.start + time::Duration::minutes(i64::from(duration_min));
+    let (alerts, alerts_checked) = state.alerts.on_route(&points, request.start, end);
     Ok(Json(RouteRainAnswer {
         rain_likely_from: route::rain_likely_from(&samples),
         storm_risk_from: route::storm_risk_from(&samples),
@@ -206,6 +209,9 @@ pub async fn route_rain(
         fetched_at: grid.fetched_at,
         stale: state.forecast.is_stale(&grid, OffsetDateTime::now_utc()),
         data: forecast_credit(&state),
+        alerts,
+        alerts_checked,
+        alerts_data: Credit::alerts(),
     }))
 }
 
