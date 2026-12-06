@@ -169,7 +169,7 @@ pub struct ForecastHour {
 /// `GET /v1/forecast`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ForecastAnswer {
-    /// Longitude of the forecast grid point used (0.1° grid).
+    /// Longitude of the forecast grid point used (0.3° grid, about 30 km).
     pub lon: f64,
     /// Latitude of the forecast grid point used.
     pub lat: f64,
@@ -178,7 +178,7 @@ pub struct ForecastAnswer {
     /// When weather-svc fetched the forecast (RFC 3339).
     #[serde(with = "time::serde::rfc3339")]
     pub fetched_at: OffsetDateTime,
-    /// True when the forecast is older than two refresh intervals (6 hours by default).
+    /// True when the forecast is older than two refresh intervals (12 hours by default).
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
@@ -252,7 +252,7 @@ pub struct RouteRainAnswer {
     /// When weather-svc fetched the forecast (RFC 3339).
     #[serde(with = "time::serde::rfc3339")]
     pub fetched_at: OffsetDateTime,
-    /// True when the forecast is older than two refresh intervals (6 hours by default).
+    /// True when the forecast is older than two refresh intervals (12 hours by default).
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
