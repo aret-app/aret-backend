@@ -362,7 +362,7 @@ volume `weather-data`), so a restart reuses it.
 **Calls to the sources never grow with the number of hikers**: hikers only reach our copy, radar tiles never
 change (cached by phones and, in production, the CDN), and the gateway limits each address. When things go
 wrong, three safeguards keep Open-Meteo's calls down:
-- **A hard cap over any 24 hours** (`WEATHER_FORECAST_DAILY_CALLS`, default 4,000; free tier 10,000),
+- **A hard cap over any 24 hours** (`WEATHER_FORECAST_DAILY_CALLS`, default 8,000; free tier 10,000),
   checked and **recorded on disk before every call**, so even a crash loop can't pass it. Over the cap the
   fetch is skipped (logged as an error) until there's room.
 - **Back-off after failures:** 10 min, 20, 40… up to the refresh interval, and at least Open-Meteo's
@@ -380,14 +380,13 @@ WEATHER_DEMO=1 docker compose up -d weather   # demo on
 docker compose up -d weather                  # back to real data
 ```
 
-Developer stacks (Compose) fetch the forecast every **12 h** with a cap of 1,500, so a few stacks behind one
-office address stay far from the free tier. Each running copy of the service fetches on its own: run **one**
-in production.
+Each running copy of the service fetches on its own and counts against the same free tier: run **one** in
+production, and keep developer stacks on the pilot region (about 440 calls a day).
 
 | Source | What | How often | Licence and credit |
 |---|---|---|---|
 | [Radar-DPC](https://dpc-radar.readthedocs.io) (Protezione Civile), public WMTS, layer `radar:sri` | Rain radar: surface rainfall intensity, radar + rain gauges, ~1 km | Zoom 7 only (2 tiles for the pilot region, 35 for all of Italy) every 5 min **while someone uses the radar** (an hour after the last look; the first look after a pause waits for a fresh frame); zooms 5–6 made from it, keeping the heaviest rain; 2 h kept | CC BY-SA, "Radar-DPC, Dipartimento della Protezione Civile" |
-| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 48 h | A 0.15° grid (about 15 km), **land points only** (`services/weather/data/italy-land-points.txt`), every 12 h: the pilot region 109 points, ~220 calls a day; all of Italy 1,810 points, 3,620 calls a day; free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
+| [Open-Meteo](https://open-meteo.com) | Hourly rain, chance of rain, thunderstorms (WMO codes 95–99) for 24 h | A 0.15° grid (about 15 km), **land points only** (`services/weather/data/italy-land-points.txt`), every 6 h: the pilot region 109 points, ~440 calls a day; all of Italy 1,810 points, 7,240 calls a day; free tier is 10,000 | CC BY 4.0, "Weather data by Open-Meteo.com"; free for non-commercial use |
 
 **Every call needs a login** (session JWT, 401 otherwise), radar tiles included: the app's map sends the
 login header with them, so tiles are `Cache-Control: private` (kept on the device, never by a shared cache).
@@ -396,7 +395,7 @@ login header with them, so tiles are `Cache-Control: private` (kept on the devic
 |---|---|
 | `GET /v1/radar` | Frames of the last 2 h (oldest first) with tile URL templates, zooms, bounds, `stale` (newest frame > 15 min old), the colour `legend` (mm/h → colour), credit |
 | `GET /v1/radar/{frame}/{z}/{x}/{y}` | One PNG tile, repainted in Aret's blue rain scale; never changes, cached 2 h on the device. 204 outside the region |
-| `GET /v1/forecast?lat=&lon=` | Hourly rain for 48 h at the nearest grid point; 404 outside the region, 503 until the first fetch |
+| `GET /v1/forecast?lat=&lon=` | Hourly rain for 24 h at the nearest grid point; 404 outside the region, 503 until the first fetch |
 | `POST /v1/route` | `{points: [[lon, lat, ele?]…], start, pace, walking_min?, length_m?}` → every 500 m: distance, arrival, rain, chance, storm; plus `rain_likely_from` (chance ≥ 50 %) and `storm_risk_from` |
 
 - **Arrival times** share out the route's DIN 33466 walking time (the time on the cards) by each stretch's
@@ -532,8 +531,8 @@ Rules (all tested end to end):
 | `NATS_URL` (aret-tracks) | — (required) | Same as above: tracks purges on `user.deleted` |
 | `PLACES_CATALOGUE` | `https://aret-tiles.pages.dev/catalogue/` | aret-places: catalogue URL or local folder |
 | `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
-| `WEATHER_FORECAST_REFRESH_HOURS` | `12` | aret-weather: hours between Open-Meteo fetches, 1–24 |
-| `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (all of Italy needs 3,620) |
+| `WEATHER_FORECAST_REFRESH_HOURS` | `6` | aret-weather: hours between Open-Meteo fetches, 1–24 |
+| `WEATHER_FORECAST_DAILY_CALLS` | `8000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (all of Italy needs 7,240) |
 | `WEATHER_DEMO` | unset | aret-weather: `1` serves made-up weather for testing (never in production) |
 | `WEATHER_REGION` / `RADAR_WMTS` / `OPEN_METEO_URL` | pilot box / Radar-DPC / Open-Meteo | aret-weather: area and sources |
 | `KRATOS_ADMIN_URL` | — (required by aret-identity) | Kratos admin API, e.g. `http://127.0.0.1:4434`; private network only |

@@ -21,7 +21,7 @@ use crate::schema::{
 };
 
 /// Hours of forecast returned by `GET /v1/forecast`.
-const FORECAST_HOURS: usize = 48;
+const FORECAST_HOURS: usize = 24;
 
 /// `GET /v1/radar`: the radar frames of the last two hours, with their tile URLs.
 #[utoipa::path(get, path = "/v1/radar", tag = "weather",
@@ -102,7 +102,7 @@ pub struct ForecastQuery {
 
 /// `GET /v1/forecast?lat=&lon=`: hourly rain at the grid point nearest to a place.
 #[utoipa::path(get, path = "/v1/forecast", tag = "weather", params(ForecastQuery),
-    description = "Hourly rain for the next 48 hours at the forecast grid point on land (0.15°, about 15 km) nearest to \
+    description = "Hourly rain for the next 24 hours at the forecast grid point on land (0.15°, about 15 km) nearest to \
         the place. Values cover the hour before each time.",
     responses(
         (status = 200, description = "The forecast", body = ForecastAnswer),
@@ -193,15 +193,17 @@ pub async fn route_rain(
         walking_min: request.walking_min,
         length_m: request.length_m,
     };
-    let (samples, duration_min) = route::samples(&points, walk, &grid);
-    let last_forecast = grid
-        .times
-        .last()
-        .and_then(|&end| OffsetDateTime::from_unix_timestamp(end).ok());
+    let (mut samples, duration_min) = route::samples(&points, walk, &grid);
+    // Forecasts go 24 hours ahead: arrivals later have no values, whatever the grid holds
+    let horizon = OffsetDateTime::now_utc() + time::Duration::hours(FORECAST_HOURS as i64);
+    for sample in samples.iter_mut().filter(|sample| sample.arrival > horizon) {
+        sample.precipitation_mm = None;
+        sample.probability_pct = None;
+        sample.storm = false;
+    }
     let beyond_forecast = samples
         .last()
-        .zip(last_forecast)
-        .is_some_and(|(sample, end)| sample.arrival > end);
+        .is_some_and(|sample| sample.arrival > horizon);
     let end = request.start + time::Duration::minutes(i64::from(duration_min));
     let (alerts, alerts_checked) = state.alerts.on_route(&points, request.start, end);
     Ok(Json(RouteRainAnswer {

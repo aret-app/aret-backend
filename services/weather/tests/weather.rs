@@ -1,5 +1,5 @@
 //! weather-svc end to end against fake sources: a WMTS that serves one PNG per tile and an
-//! Open-Meteo that forecasts rain from 13:00 UTC tomorrow.
+//! Open-Meteo that forecasts rain from 13 hours after the start of the current hour.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -26,10 +26,11 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
 
-/// Midnight UTC tomorrow (unix seconds): the fake forecast's first hour ends one hour later.
-fn tomorrow() -> i64 {
+/// The start of the current hour: the fake forecast's times count from here, so a hike planned
+/// from it stays within the 24 hours forecasts cover, whenever the tests run.
+fn anchor() -> i64 {
     let now = OffsetDateTime::now_utc().unix_timestamp();
-    now - now.rem_euclid(86_400) + 86_400
+    now - now.rem_euclid(3_600)
 }
 
 /// Starts `app` on a free local port.
@@ -60,9 +61,9 @@ fn pixels(png: &[u8]) -> Vec<u8> {
     pixels
 }
 
-/// Open-Meteo: 48 hours per location, rain likely from 13:00 UTC tomorrow, a storm from 15:00.
+/// Open-Meteo: 48 hours per location, rain likely from 13 hours after the anchor, a storm from 15.
 async fn fake_forecast(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
-    let start = tomorrow();
+    let start = anchor();
     let times: Vec<i64> = (1..=48).map(|h| start - 86_400 + h * 3600).collect();
     let rainy = |time: i64| time > start + 13 * 3600;
     let location = json!({
@@ -276,12 +277,11 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, _) = call(&app, get_json("/v1/forecast?lat=45.5&lon=9.2")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "Milan is outside the region");
 
-    // A 4 km walk north from 10.3 E, 44.0 N, starting 12:35 UTC tomorrow at 1.5 × DIN time
+    // A 4 km walk north from 10.3 E, 44.0 N, starting 12 h 35 min from the anchor at 1.5 × DIN time
     let points: Vec<[f64; 3]> = (0..51)
         .map(|i| [10.3, 44.0 + f64::from(i) * 0.00072, 600.0])
         .collect();
-    let start =
-        OffsetDateTime::from_unix_timestamp(tomorrow() + 12 * 3600 + 35 * 60).expect("time");
+    let start = OffsetDateTime::from_unix_timestamp(anchor() + 12 * 3600 + 35 * 60).expect("time");
     let body_json = json!({
         "points": points,
         "start": start.format(&time::format_description::well_known::Rfc3339).expect("format"),
@@ -291,7 +291,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let rain: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(rain["duration_min"], 90);
-    // 13:00 is reached after 25 minutes at 1.5 × 15 min/km (1.1 km): the 1.5 km sample is the first rainy one
+    // Hour 13 is reached after 25 minutes at 1.5 × 15 min/km (1.1 km): the 1.5 km sample is the first rainy one
     assert_eq!(rain["rain_likely_from"]["distance_m"], 1500.0);
     assert_eq!(rain["storm_risk_from"], Value::Null);
     assert_eq!(rain["beyond_forecast"], false);

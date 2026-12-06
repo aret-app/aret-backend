@@ -8,9 +8,8 @@ use time::OffsetDateTime;
 
 /// Environment variable: most Open-Meteo calls in any 24 hours.
 pub const DAILY_CALLS_ENV: &str = "WEATHER_FORECAST_DAILY_CALLS";
-/// Default cap: well under the free tier's 10,000, leaving room for other copies of the stack
-/// (a developer's) behind the same address.
-pub const DEFAULT_DAILY_CALLS: u32 = 4_000;
+/// Default cap: all of Italy every 6 hours (7,240) with room for a retry, under the free 10,000.
+pub const DEFAULT_DAILY_CALLS: u32 = 8_000;
 /// The window, seconds.
 const DAY: i64 = 24 * 60 * 60;
 
