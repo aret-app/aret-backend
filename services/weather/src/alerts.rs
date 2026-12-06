@@ -3,7 +3,7 @@
 //! each of Italy's ~190 alert zones a level (none, yellow, orange, red) for today and tomorrow, for
 //! storms, floods and landslides, published as GeoJSON on GitHub
 //! (pcm-dpc/DPC-Bollettini-Criticita-Idrogeologica-Idraulica). weather-svc checks for a new one
-//! every 30 minutes and tells which alert zones a route crosses on the day of the hike.
+//! every 2 hours and tells which alert zones a route crosses on the day of the hike.
 //!
 //! Safety: an alert-free answer never means safe weather, and when no bulletin covers a day of the
 //! hike (after tomorrow, or none fetched yet) the answer says so instead of listing nothing.
@@ -32,7 +32,7 @@ pub const GITHUB_API: &str = "https://api.github.com";
 /// Where GitHub serves the files themselves.
 pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
 /// How often to look for a new bulletin: it comes once a day, sometimes corrected later.
-const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+const CHECK_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Getting or reading a bulletin failed.
 #[must_use]
@@ -339,7 +339,7 @@ impl AlertSource {
     }
 }
 
-/// Checks for a new bulletin now and then every 30 minutes, forever.
+/// Checks for a new bulletin now and then every 2 hours, forever.
 pub async fn run_updates(source: AlertSource, cache: Arc<AlertCache>) {
     loop {
         match source.latest().await {
