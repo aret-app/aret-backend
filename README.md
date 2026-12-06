@@ -136,7 +136,10 @@ emails) point there too. The developer tools in the app's dev build show service
 and a log of its calls.
 
 ## Login check (session JWTs)
-Services never call Kratos per request ([ADR-0008](https://github.com/aret-app/aret-docs/blob/main/docs/adr/0008-authentication.md)):
+Two tokens, like an access and a refresh token. The **Kratos session** (a token in the phone's
+Keychain or Keystore, an HTTP-only cookie on the web) lasts **30 days** and only buys JWTs; logout and a
+password change end it at once. The **JWT** lasts 10 minutes and goes with every API call. Services
+never call Kratos per request ([ADR-0008](https://github.com/aret-app/aret-docs/blob/main/docs/adr/0008-authentication.md)):
 
 1. A logged-in client asks Kratos for a short-lived JWT: `GET /sessions/whoami?tokenize_as=aret`
    (cookie or session token) → field `tokenized`. Template in [dev/kratos/kratos.yml](dev/kratos/kratos.yml):
