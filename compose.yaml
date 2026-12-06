@@ -250,11 +250,9 @@ services:
       # OPEN_METEO_URL: https://api.open-meteo.com
       # Forecast, radar frames and the Open-Meteo call record survive restarts (no refetching)
       WEATHER_DATA_DIR: /data
-      # A developer's stack fetches the forecast every 12 h instead of 3 h (~600 calls a day), so
-      # several stacks behind one office address stay far from Open-Meteo's 10,000 a day
-      WEATHER_FORECAST_REFRESH_HOURS: "12"
-      # Hard cap over any 24 hours, checked before every call (default 4000)
-      WEATHER_FORECAST_DAILY_CALLS: "1500"
+      # Hard cap on Open-Meteo calls over any 24 hours, checked before every call (.env): 4,000 fits
+      # all of Italy (3,620 a day at the default 12 h refresh); the pilot region needs ~220
+      WEATHER_FORECAST_DAILY_CALLS: ${WEATHER_FORECAST_DAILY_CALLS:-4000}
       # Made-up rain for testing on a dry day: `WEATHER_DEMO=1 docker compose up -d weather`.
       # Fetches and saves nothing; every credit says DEMO. Back to real data: `docker compose up -d weather`
       WEATHER_DEMO: ${WEATHER_DEMO:-}
