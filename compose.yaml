@@ -106,6 +106,8 @@ services:
     command: ["serve", "--config", "/etc/config/kratos/kratos.yml", "--dev", "--watch-courier"]
     environment:
       DSN: postgres://kratos:${KRATOS_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
+      # Where phones reach Kratos: its flows' links and the session JWTs' issuer (ARET_PUBLIC_URL)
+      SERVE_PUBLIC_BASE_URL: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
       SECRETS_COOKIE: '["${KRATOS_COOKIE_SECRET:?run scripts/dev-env.sh}"]'
       SECRETS_CIPHER: '["${KRATOS_CIPHER_SECRET:?run scripts/dev-env.sh}"]'
       # Secret of each identity-svc web hook; the number is the hook's position in its list in
@@ -149,7 +151,7 @@ services:
       ARET_KRATOS_WEBHOOK_SECRET: ${KRATOS_WEBHOOK_SECRET:?run scripts/dev-env.sh}
       # Verify Kratos session JWTs (DELETE /v1/account; crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
-      ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
+      ARET_JWT_ISSUER: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
     volumes:
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
     ports:
@@ -179,7 +181,7 @@ services:
       NATS_URL: nats://tracks:${TRACKS_NATS_PASSWORD:?run scripts/dev-env.sh}@nats:4222
       # Verify Kratos session JWTs (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
-      ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
+      ARET_JWT_ISSUER: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
     volumes:
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
     ports:
@@ -212,7 +214,7 @@ services:
       TERRAIN_TILES: https://aret-tiles.pages.dev/terrain/
       # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
-      ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
+      ARET_JWT_ISSUER: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
     volumes:
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
     ports:
@@ -249,7 +251,7 @@ services:
       WEATHER_DEMO: ${WEATHER_DEMO:-}
       # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
-      ARET_JWT_ISSUER: http://127.0.0.1:8080/kratos/
+      ARET_JWT_ISSUER: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
     volumes:
       - weather-data:/data
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
@@ -295,15 +297,16 @@ services:
   # Beszel (MIT): status, CPU, memory and network of every container and of the machine, with
   # history; the agent finds the containers by itself, nothing to set up per service. Dashboard
   # only: never expose it (the agent reads Docker's socket). First start: README, "Monitoring".
-  beszel:   # http://127.0.0.1:8090
+  beszel:   # http://127.0.0.1:8090; through the tunnel only behind Cloudflare Access (README)
     image: henrygd/beszel:0.21.2
     environment:
-      APP_URL: http://127.0.0.1:8090
+      APP_URL: ${BESZEL_URL:-http://127.0.0.1:8090}
     volumes:
       - beszel-data:/beszel_data
       - beszel-socket:/beszel_socket   # the agent reports through this socket
     ports:
       - "127.0.0.1:8090:8090"
+    networks: [default, edge]
     restart: unless-stopped
 
   beszel-agent:
@@ -331,6 +334,7 @@ services:
       - ./dev/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
     ports:
       - "127.0.0.1:8080:8080"
+    networks: [default, edge]
     depends_on:
       kratos:
         condition: service_started
@@ -343,6 +347,26 @@ services:
       weather:
         condition: service_started
     restart: unless-stopped
+
+  # Cloudflare Tunnel (README, "Internet access"): the only way in from the internet. It dials out
+  # to Cloudflare, so no port is opened on the router and the server's address stays hidden;
+  # requests come back through it. Its public hostnames are set on Cloudflare's tunnel page:
+  # api.<domain> → http://gateway:8080, status.<domain> → http://beszel:8090 (behind Cloudflare
+  # Access). It shares the `edge` network with the gateway and Beszel only: it can't reach the
+  # databases, Kratos's admin API or NATS. Off unless the profile is on (COMPOSE_PROFILES=tunnel).
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.1
+    profiles: ["tunnel"]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # From Cloudflare's tunnel page, in .env (without it only the tunnel fails)
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks: [edge]
+    restart: unless-stopped
+
+networks:
+  # The tunnel, the gateway and Beszel, nothing else
+  edge: {}
 
 volumes:
   postgres-data:
