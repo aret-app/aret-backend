@@ -517,7 +517,7 @@ Rules (all tested end to end):
 | `PLACES_CATALOGUE` | `https://aret-tiles.pages.dev/catalogue/` | aret-places: catalogue URL or local folder |
 | `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
 | `WEATHER_FORECAST_REFRESH_HOURS` | `12` | aret-weather: hours between Open-Meteo fetches, 1–24 |
-| `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (Compose: `1500`) |
+| `WEATHER_FORECAST_DAILY_CALLS` | `4000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (all of Italy needs 3,620) |
 | `WEATHER_DEMO` | unset | aret-weather: `1` serves made-up weather for testing (never in production) |
 | `WEATHER_REGION` / `RADAR_WMTS` / `OPEN_METEO_URL` | pilot box / Radar-DPC / Open-Meteo | aret-weather: area and sources |
 | `KRATOS_ADMIN_URL` | — (required by aret-identity) | Kratos admin API, e.g. `http://127.0.0.1:4434`; private network only |
