@@ -29,6 +29,10 @@ const FORECAST_HOURS: usize = 48;
         map tiles over the region. Show the credit with the overlay and the frame's time.",
     responses((status = 200, description = "Frames, possibly none yet", body = RadarAnswer)))]
 pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
+    // Keeps the frames coming; after a pause, waits for a fresh one
+    if !state.demo {
+        state.radar.look(OffsetDateTime::now_utc()).await;
+    }
     let frames = state
         .radar
         .times()

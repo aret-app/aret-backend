@@ -1,10 +1,14 @@
 //! Rain radar: Radar-DPC, the Protezione Civile's national mosaic (CC BY-SA), product SRI (surface
 //! rainfall intensity, radar combined with rain gauges, every 5 minutes).
 //!
-//! Its public WMTS tile service serves only the latest picture, so weather-svc fetches the few
-//! tiles over the region every 5 minutes and keeps the last two hours itself: the app gets an
-//! animation, and the Protezione Civile sees one fetch per tile per 5 minutes however many hikers
-//! look (ADR-0018). Tiles are repainted in Aret's blue rain scale ([`crate::palette`]).
+//! Its public WMTS tile service serves only the latest picture, so weather-svc fetches the tiles
+//! over the region every 5 minutes and keeps the last two hours itself: the app gets an animation,
+//! and the Protezione Civile sees one fetch per tile per 5 minutes however many hikers look
+//! (ADR-0018). Tiles are repainted in Aret's blue rain scale ([`crate::palette`]).
+//!
+//! Kept light for a public service: only zoom 7 is fetched (35 tiles for all of Italy; the radar
+//! sees about 1 km, as much as a zoom-7 pixel), zooms 5 and 6 are made from it, and nothing is
+//! fetched while nobody uses the radar ([`IN_USE`]): the first look after a pause wakes it.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::RwLock;
@@ -22,9 +26,14 @@ pub const RADAR_ENV: &str = "RADAR_WMTS";
 pub const DEFAULT_RADAR: &str = "https://radar-geowebcache.protezionecivile.it/service/wmts";
 /// The layer fetched: surface rainfall intensity.
 pub const LAYER: &str = "radar:sri";
-/// Zooms fetched. The radar sees about 1 km, so zoom 8 (about 450 m per pixel here) already
-/// shows all it has; the map scales tiles up beyond it.
-pub const ZOOMS: std::ops::RangeInclusive<u8> = 5..=8;
+/// Zooms served: zoom 7 is fetched (about 900 m per pixel here; the radar sees about 1 km), zooms 5
+/// and 6 are made from it ([`crate::palette::halve_dpc`]), and the map scales tiles up beyond it.
+pub const ZOOMS: std::ops::RangeInclusive<u8> = 5..=7;
+/// After someone looks at the radar, frames are fetched this long; then fetching pauses until the
+/// next look (the app asks for the frame list every 5 minutes while the radar is on).
+pub const IN_USE: time::Duration = time::Duration::hours(1);
+/// How long the first look after a pause waits for a fresh frame.
+pub const WAKE_WAIT: Duration = Duration::from_secs(20);
 /// One frame every 5 minutes, as the radar.
 pub const STEP: Duration = Duration::from_secs(5 * 60);
 /// Two hours of frames.
@@ -94,13 +103,47 @@ pub fn frame_id(time: OffsetDateTime) -> String {
     )
 }
 
-/// The frames of the last two hours, oldest first.
+/// The frames of the last two hours, oldest first, and when the radar was last looked at.
 #[derive(Debug, Default)]
 pub struct RadarCache {
     frames: RwLock<VecDeque<Frame>>,
+    /// Unix time of the last look ([`Self::look`]); 0 before any.
+    last_look: std::sync::atomic::AtomicI64,
+    /// Wakes the update loop after a pause.
+    wake: tokio::sync::Notify,
+    /// Signals each frame fetched (or skipped), for a look waiting after a pause.
+    fetched: tokio::sync::Notify,
+    /// Whether an update loop runs ([`run_updates`]); without one (tests) a look never waits.
+    updating: std::sync::atomic::AtomicBool,
 }
 
 impl RadarCache {
+    /// Someone looks at the radar at `now`: fetching goes on for [`IN_USE`]. After a pause it wakes
+    /// the update loop and waits (at most [`WAKE_WAIT`]) for the first fresh frame.
+    pub async fn look(&self, now: OffsetDateTime) {
+        use std::sync::atomic::Ordering;
+
+        let before = self.last_look.swap(now.unix_timestamp(), Ordering::Relaxed);
+        if now.unix_timestamp() - before <= IN_USE.whole_seconds()
+            || !self.updating.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let fetched = self.fetched.notified();
+        tokio::pin!(fetched);
+        fetched.as_mut().enable();
+        self.wake.notify_one();
+        if tokio::time::timeout(WAKE_WAIT, fetched).await.is_err() {
+            tracing::warn!("no radar frame within {WAKE_WAIT:?} of waking");
+        }
+    }
+
+    /// Whether someone looked at the radar within [`IN_USE`] of `now`.
+    pub fn in_use(&self, now: OffsetDateTime) -> bool {
+        let last = self.last_look.load(std::sync::atomic::Ordering::Relaxed);
+        now.unix_timestamp() - last <= IN_USE.whole_seconds()
+    }
+
     /// Adds a frame, replacing one with the same time and dropping those more than two hours
     /// older than the newest ([`FRAMES_KEPT`] steps), also after a gap in the fetches.
     pub fn push(&self, frame: Frame) {
@@ -152,7 +195,7 @@ impl RadarSource {
         })
     }
 
-    /// One PNG tile of the latest picture.
+    /// One PNG tile of the latest picture, as Radar-DPC paints it.
     pub async fn tile(&self, tile: TileId) -> Result<Bytes, RadarError> {
         let TileId { zoom, x, y } = tile;
         let fail = |reason: String| RadarError::Fetch { zoom, x, y, reason };
@@ -175,17 +218,56 @@ impl RadarSource {
         if !bytes.starts_with(b"\x89PNG") {
             return Err(fail("not a PNG".to_owned()));
         }
-        crate::palette::recolour_dpc(&bytes).map_err(|e| fail(e.to_string()))
+        Ok(bytes)
     }
 
-    /// Every tile over `region`, as a frame at `time`; fails if any tile fails (no half frames).
+    /// Every tile over `region`, as a frame at `time`: zoom 7 fetched, zooms 5 and 6 made from it,
+    /// all repainted. Fails if any tile fails (no half frames).
     pub async fn frame(&self, region: &Region, time: OffsetDateTime) -> Result<Frame, RadarError> {
-        let mut tiles = HashMap::new();
-        for zoom in ZOOMS {
+        let fetched = *ZOOMS.end();
+        // Radar-DPC's own colours (RGBA), which tell the rain rate exactly
+        let mut pixels: HashMap<TileId, (Vec<u8>, u32, u32)> = HashMap::new();
+        for tile in region.tiles(fetched) {
+            let png = self.tile_with_retries(tile).await?;
+            let decoded = crate::palette::decode_rgba(&png).map_err(|e| RadarError::Fetch {
+                zoom: tile.zoom,
+                x: tile.x,
+                y: tile.y,
+                reason: e.to_string(),
+            })?;
+            pixels.insert(tile, decoded);
+        }
+        let Some(&(_, width, height)) = pixels.values().next() else {
+            return Ok(Frame {
+                time,
+                tiles: HashMap::new(),
+            });
+        };
+        for zoom in (*ZOOMS.start()..fetched).rev() {
             for tile in region.tiles(zoom) {
-                tiles.insert(tile, self.tile_with_retries(tile).await?);
+                let child = |dx, dy| TileId {
+                    zoom: zoom + 1,
+                    x: tile.x * 2 + dx,
+                    y: tile.y * 2 + dy,
+                };
+                let quads = [child(0, 0), child(1, 0), child(0, 1), child(1, 1)]
+                    .map(|id| pixels.get(&id).map(|(rgba, _, _)| rgba.as_slice()));
+                let halved = crate::palette::halve_dpc(quads, width, height);
+                pixels.insert(tile, (halved, width, height));
             }
         }
+        let tiles = pixels
+            .into_iter()
+            .map(|(tile, (rgba, width, height))| {
+                let png = crate::palette::encode_rgba(
+                    &crate::palette::recolour_rgba(&rgba),
+                    width,
+                    height,
+                )
+                .expect("encoding a PNG in memory never fails");
+                (tile, png)
+            })
+            .collect();
         Ok(Frame { time, tiles })
     }
 
@@ -212,15 +294,19 @@ pub fn on_step(time: OffsetDateTime) -> OffsetDateTime {
         .expect("a rounded-down valid time is valid")
 }
 
-/// Fetches a frame every 5 minutes, forever; at most one fetch per 5-minute step, even across
-/// restarts (saved frames are reused). A failed frame is logged and skipped, never retried within
-/// its step; the API says `stale` once the newest frame is 15 minutes old.
+/// Fetches a frame every 5 minutes while the radar is in use ([`IN_USE`]), forever; at most one fetch
+/// per 5-minute step, even across restarts (saved frames are reused). Paused, it waits for the next
+/// look. A failed frame is logged and skipped, never retried within its step; the API says `stale`
+/// once the newest frame is 15 minutes old.
 pub async fn run_updates(
     source: RadarSource,
     region: Region,
     cache: std::sync::Arc<RadarCache>,
     store: Option<Store>,
 ) {
+    cache
+        .updating
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(store) = &store {
         let since = OffsetDateTime::now_utc() - STEP * FRAMES_KEPT as u32;
         let saved = store.load_frames(since).await;
@@ -231,6 +317,12 @@ pub async fn run_updates(
     }
     loop {
         let now = OffsetDateTime::now_utc();
+        if !cache.in_use(now) {
+            tracing::info!("radar not in use: fetching paused");
+            cache.wake.notified().await;
+            tracing::info!("radar in use again: fetching");
+            continue;
+        }
         let time = on_step(now);
         if cache.times().last() == Some(&time) {
             tracing::debug!("radar frame of this step already there");
@@ -254,6 +346,7 @@ pub async fn run_updates(
                 Err(error) => tracing::warn!(%error, "radar frame skipped"),
             }
         }
+        cache.fetched.notify_waiters();
         // Next step, a minute in: the radar publishes a few minutes after each step anyway
         let next = time + STEP + Duration::from_secs(60);
         let wait = (next - OffsetDateTime::now_utc()).max(time::Duration::seconds(30));

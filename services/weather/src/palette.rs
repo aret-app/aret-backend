@@ -110,8 +110,8 @@ pub fn dpc_rain(rgba: [u8; 4]) -> f64 {
 #[error("radar tile: {0}")]
 pub struct RecolourError(String);
 
-/// A Radar-DPC PNG tile repainted in [`RAIN_SCALE`] (same size, RGBA).
-pub fn recolour_dpc(png_bytes: &[u8]) -> Result<Bytes, RecolourError> {
+/// A PNG's pixels as RGBA, with its width and height.
+pub fn decode_rgba(png_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), RecolourError> {
     let fail = |e: &dyn std::fmt::Display| RecolourError(e.to_string());
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -131,23 +131,70 @@ pub fn recolour_dpc(png_bytes: &[u8]) -> Result<Bytes, RecolourError> {
         png::ColorType::Grayscale => 1,
         png::ColorType::Indexed => return Err(fail(&"palette not expanded")),
     };
-    // Tiles have few distinct colours: repaint each once
-    let mut repainted: HashMap<[u8; 4], [u8; 4]> = HashMap::new();
-    let mut out = Vec::with_capacity(pixels.len() / channels * 4);
+    let mut rgba = Vec::with_capacity(pixels.len() / channels * 4);
     for pixel in pixels.chunks_exact(channels) {
-        let rgba = match *pixel {
+        rgba.extend_from_slice(&match *pixel {
             [r, g, b, a] => [r, g, b, a],
             [r, g, b] => [r, g, b, 255],
             [v, a] => [v, v, v, a],
             [v] => [v, v, v, 255],
             _ => unreachable!("chunks of 1 to 4 bytes"),
-        };
+        });
+    }
+    Ok((rgba, info.width, info.height))
+}
+
+/// Radar-DPC RGBA pixels repainted in [`RAIN_SCALE`].
+pub fn recolour_rgba(pixels: &[u8]) -> Vec<u8> {
+    // Tiles have few distinct colours: repaint each once
+    let mut repainted: HashMap<[u8; 4], [u8; 4]> = HashMap::new();
+    let mut out = Vec::with_capacity(pixels.len());
+    for &rgba in pixels.as_chunks::<4>().0 {
         let colour = *repainted
             .entry(rgba)
             .or_insert_with(|| rain_rgba(dpc_rain(rgba)));
         out.extend_from_slice(&colour);
     }
-    encode_rgba(&out, info.width, info.height).map_err(|e| fail(&e))
+    out
+}
+
+/// A Radar-DPC PNG tile repainted in [`RAIN_SCALE`] (same size, RGBA).
+pub fn recolour_dpc(png_bytes: &[u8]) -> Result<Bytes, RecolourError> {
+    let (pixels, width, height) = decode_rgba(png_bytes)?;
+    encode_rgba(&recolour_rgba(&pixels), width, height).map_err(|e| RecolourError(e.to_string()))
+}
+
+/// The tile one zoom out, from four Radar-DPC tiles of `width` × `height` RGBA pixels (north-west,
+/// north-east, south-west, south-east; `None` where there is none, read as no rain). Each pixel
+/// keeps the heaviest rain of the four it stands for, so an intense cell never fades out when the
+/// map zooms out.
+pub fn halve_dpc(quads: [Option<&[u8]>; 4], width: u32, height: u32) -> Vec<u8> {
+    let (width, height) = (width as usize, height as usize);
+    // The four tiles side by side, 2 × width by 2 × height
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let quad = (y / height) * 2 + x / width;
+        let Some(tile) = quads[quad] else {
+            return [0; 4];
+        };
+        let i = ((y % height) * width + x % width) * 4;
+        [tile[i], tile[i + 1], tile[i + 2], tile[i + 3]]
+    };
+    let mut rain: HashMap<[u8; 4], f64> = HashMap::new();
+    let mut out = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let mut heaviest = ([0_u8; 4], -1.0);
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let rgba = pixel(2 * x + dx, 2 * y + dy);
+                let mm_h = *rain.entry(rgba).or_insert_with(|| dpc_rain(rgba));
+                if mm_h > heaviest.1 {
+                    heaviest = (rgba, mm_h);
+                }
+            }
+            out.extend_from_slice(&heaviest.0);
+        }
+    }
+    out
 }
 
 /// RGBA pixels as a PNG.
@@ -165,6 +212,35 @@ pub fn encode_rgba(pixels: &[u8], width: u32, height: u32) -> Result<Bytes, png:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halving_keeps_the_heaviest_rain() {
+        // Radar-DPC colours: light rain (green), heavy rain (red), none (transparent)
+        let light = [125, 250, 0, 179];
+        let heavy = [250, 0, 0, 179];
+        let none = [0, 0, 0, 0];
+        assert!(dpc_rain(heavy) > dpc_rain(light));
+        // Four 2 × 1 tiles: the north-west one has light rain beside heavy rain
+        let north_west = [light, heavy].concat();
+        let south_east = [none, light].concat();
+        let halved = halve_dpc([Some(&north_west), None, None, Some(&south_east)], 2, 1);
+        // Out: 2 × 1. Left pixel stands for the north-west tile's two pixels and the south-west
+        // tile's (missing) two: the heavy rain wins. Right: north-east and south-east, light wins.
+        assert_eq!(halved, [heavy, light].concat());
+
+        // Decoding and repainting round-trip through PNG
+        let png = encode_rgba(&north_west, 2, 1).expect("encode");
+        assert_eq!(
+            decode_rgba(&png).expect("decode"),
+            (north_west.clone(), 2, 1)
+        );
+        assert_eq!(
+            decode_rgba(&recolour_dpc(&png).expect("recolour"))
+                .expect("decode")
+                .0,
+            recolour_rgba(&north_west)
+        );
+    }
 
     #[test]
     fn a_blue_scale_from_drizzle_to_downpour() {

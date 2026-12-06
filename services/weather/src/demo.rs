@@ -193,7 +193,7 @@ mod tests {
     fn draws_rain_cells_on_the_tiles() {
         let region = Region::default();
         let frame = radar_frame(&region, datetime!(2026-12-01 13:00 UTC));
-        assert_eq!(frame.tiles.len(), 12);
+        assert_eq!(frame.tiles.len(), 6, "zooms 5 to 7 over the pilot region");
         assert!(frame.tiles.values().all(|png| png.starts_with(b"\x89PNG")));
 
         // The tile with the storm cell's centre has rain; one far from both cells has none
@@ -206,12 +206,14 @@ mod tests {
             reader.next_frame(&mut pixels).expect("pixels");
             pixels.chunks(4).filter(|p| p[3] > 0).count()
         };
-        let x = ((storm.lon + 180.0) / 360.0 * 256.0) as u32;
+        // At zoom 7 (the finest served), a quarter of the pixels zoom 8 had
+        let x = ((storm.lon + 180.0) / 360.0 * 128.0) as u32;
         let lat = storm.lat.to_radians();
-        let y = ((1.0 - lat.tan().asinh() / PI) / 2.0 * 256.0) as u32;
-        assert!(rainy(&TileId { zoom: 8, x, y }) > 1000);
-        let total: usize = region.tiles(8).iter().map(rainy).sum();
-        assert!(total < 6 * 256 * 256, "not everything is raining");
+        let y = ((1.0 - lat.tan().asinh() / PI) / 2.0 * 128.0) as u32;
+        assert!(rainy(&TileId { zoom: 7, x, y }) > 250);
+        let tiles = region.tiles(7);
+        let total: usize = tiles.iter().map(rainy).sum();
+        assert!(total < tiles.len() * 256 * 256, "not everything is raining");
     }
 
     #[test]
