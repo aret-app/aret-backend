@@ -36,6 +36,26 @@ pub const DEFAULT_REFRESH: Duration = Duration::from_secs(12 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(10 * 60);
 /// Grid points per request.
 const BATCH: usize = 100;
+/// At most this many locations a minute: Open-Meteo's free plan allows 600 calls a minute (and 5,000
+/// an hour, 10,000 a day). All of Italy (1,810 points) then takes 4 minutes; the pilot region, one.
+const PER_MINUTE: usize = 500;
+
+/// For batches of `sizes` locations, the minute (from the start) each may be sent in, so that no
+/// minute holds more than [`PER_MINUTE`] locations.
+fn minutes(sizes: &[usize]) -> Vec<u32> {
+    let (mut minute, mut in_minute) = (0, 0);
+    sizes
+        .iter()
+        .map(|&size| {
+            if in_minute > 0 && in_minute + size > PER_MINUTE {
+                minute += 1;
+                in_minute = 0;
+            }
+            in_minute += size;
+            minute
+        })
+        .collect()
+}
 /// Days asked for, from midnight UTC: three, so even late in the day 48 hours lie ahead.
 const FORECAST_DAYS: u8 = 3;
 
@@ -334,7 +354,12 @@ impl ForecastSource {
             .collect();
         let mut times: Option<Vec<i64>> = None;
         let mut hours = Vec::with_capacity(coordinates.len());
-        for batch in coordinates.chunks(BATCH) {
+        let batches: Vec<&[(f64, f64)]> = coordinates.chunks(BATCH).collect();
+        let sizes: Vec<usize> = batches.iter().map(|batch| batch.len()).collect();
+        let started = tokio::time::Instant::now();
+        for (batch, minute) in batches.into_iter().zip(minutes(&sizes)) {
+            // Open-Meteo's per-minute limit: wait for this batch's minute
+            tokio::time::sleep_until(started + Duration::from_secs(60 * u64::from(minute))).await;
             calls.spend(batch.len() as u32).await?;
             for location in self.batch(batch).await? {
                 let Hourly {
@@ -574,6 +599,20 @@ pub(crate) mod tests {
             hours,
             fetched_at: datetime!(2026-08-01 09:00 UTC),
         }
+    }
+
+    #[test]
+    fn never_more_than_500_locations_a_minute() {
+        // All of Italy: 18 batches of 100 and one of 10, five a minute
+        let italy: Vec<usize> = [vec![100; 18], vec![10]].concat();
+        assert_eq!(
+            minutes(&italy),
+            [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3]
+        );
+        // The pilot region (109 points) goes at once
+        assert_eq!(minutes(&[100, 9]), [0, 0]);
+        // A batch never waits alone: an odd size still starts a minute
+        assert_eq!(minutes(&[450, 100, 100]), [0, 1, 1]);
     }
 
     #[test]
