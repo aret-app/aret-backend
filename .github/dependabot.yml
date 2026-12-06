@@ -1,5 +1,6 @@
-# Weekly update pull requests for Rust crates, GitHub Actions and Docker base images.
-# CI (cargo-deny included) runs on each of them before anyone merges.
+# Weekly update pull requests for Rust crates, GitHub Actions, Docker base images and the images the
+# stack runs (compose.yaml: Kratos, NATS, Valhalla, cloudflared, Beszel...). Versions stay pinned, so
+# the servers change only when a pull request is merged; CI (cargo-deny included) runs on each.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -21,6 +22,15 @@ updates:
       prefix: "chore(ci)"
 
   - package-ecosystem: docker
+    # The services' image and the dev images built from Dockerfiles (gateway, Postgres)
+    directories: ["/", "/dev/gateway", "/dev/postgres"]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "chore(docker)"
+
+  # Security fixes for the stack's images (e.g. cloudflared, the only way in from the internet)
+  - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
