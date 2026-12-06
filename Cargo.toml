@@ -35,7 +35,8 @@ serde_json = { version = "1.0", features = ["raw_value"] }   # raw_value: places
 # OpenAPI 3.1 generated from the code (spec §6.3, aret-backend#5): openapi/aret.json
 utoipa = { version = "6.0.0", features = ["uuid", "time", "preserve_order"] }
 thiserror = "2.0"
-uuid = { version = "1.29", features = ["serde", "v5"] }
+# v4: random ids from the system's secure generator, for generated passwords (identity-svc)
+uuid = { version = "1.29", features = ["serde", "v4", "v5"] }
 time = { version = "0.3.55", features = ["serde", "formatting", "parsing", "macros"] }
 base64 = "0.23"
 # GPX 1.0/1.1 reading and writing (georust)

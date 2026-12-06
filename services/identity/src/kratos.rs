@@ -153,12 +153,71 @@ impl KratosAdmin {
         Ok(true)
     }
 
-    /// The identity signing in with `email`, if any (support handling a request by email).
-    pub async fn find_by_email(&self, email: &str) -> Result<Option<Uuid>, KratosError> {
+    /// Creates an account that can sign in at once with `password`, its email already verified (the
+    /// closed beta: the team creates testers' accounts, and no email is sent). `None` when the email
+    /// or the username already belongs to an account.
+    pub async fn create_identity(
+        &self,
+        email: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Option<Uuid>, KratosError> {
+        let body = serde_json::json!({
+            "schema_id": "default",
+            "state": "active",
+            "traits": { "email": email, "username": username },
+            "credentials": { "password": { "config": { "password": password } } },
+            "verifiable_addresses": [
+                { "value": email, "verified": true, "via": "email", "status": "completed" }
+            ],
+        });
+        let url = format!("{}/admin/identities", self.base_url);
+        let response = self.client.post(&url).json(&body).send().await?;
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(None);
+        }
+        let created: IdentityId = response.error_for_status()?.json().await?;
+        Ok(Some(created.id))
+    }
+
+    /// Gives an identity a new password and signs it out everywhere (support, while no recovery
+    /// email can be sent). The rest of the identity stays as it is.
+    pub async fn set_password(&self, id: Uuid, password: &str) -> Result<(), KratosError> {
+        let url = format!("{}/admin/identities/{id}", self.base_url);
+        let identity: serde_json::Value = self
+            .client
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let body = serde_json::json!({
+            "schema_id": identity["schema_id"],
+            "state": identity["state"],
+            "traits": identity["traits"],
+            "credentials": { "password": { "config": { "password": password } } },
+        });
+        self.client
+            .put(&url)
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?;
+        let sessions = format!("{url}/sessions");
+        let response = self.client.delete(&sessions).send().await?;
+        if response.status() != reqwest::StatusCode::NOT_FOUND {
+            response.error_for_status()?;
+        }
+        Ok(())
+    }
+
+    /// The identity signing in with `identifier` (an email or a username), if any.
+    pub async fn find_by_identifier(&self, identifier: &str) -> Result<Option<Uuid>, KratosError> {
         let url = format!(
             "{}/admin/identities?credentials_identifier={}",
             self.base_url,
-            percent_encode(email)
+            percent_encode(identifier)
         );
         let identities: Vec<IdentityId> = self
             .client
