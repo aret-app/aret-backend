@@ -39,5 +39,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The routing graph must be built by the same Valhalla version the server runs
+      # (aret-maps config/italy.env): both are upgraded together by hand (#75)
+      - dependency-name: "*valhalla-scripted"
     commit-message:
       prefix: "chore(docker)"
