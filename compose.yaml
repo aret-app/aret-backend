@@ -110,6 +110,13 @@ services:
       SERVE_PUBLIC_BASE_URL: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
       SECRETS_COOKIE: '["${KRATOS_COOKIE_SECRET:?run scripts/dev-env.sh}"]'
       SECRETS_CIPHER: '["${KRATOS_CIPHER_SECRET:?run scripts/dev-env.sh}"]'
+      # Closed beta: ARET_SIGNUP_OPEN=false closes sign-up, and support creates testers' accounts
+      # (README, "Closed beta")
+      SELFSERVICE_FLOWS_REGISTRATION_ENABLED: ${ARET_SIGNUP_OPEN:-true}
+      # Kratos's emails (verification and recovery codes): Mailpit catches them locally; a real
+      # mailbox is one .env change (README, "Closed beta")
+      COURIER_SMTP_CONNECTION_URI: ${ARET_SMTP_URL:-smtp://mailpit:1025/?disable_starttls=true}
+      COURIER_SMTP_FROM_ADDRESS: ${ARET_MAIL_FROM:-no-reply@aret.local}
       # Secret of each identity-svc web hook; the number is the hook's position in its list in
       # kratos.yml (registration: username check, then registration; settings profile: check,
       # then changed). Only these values come from the environment: Kratos can't read a hooks

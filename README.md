@@ -135,6 +135,27 @@ cookies as third-party and drops them). Kratos's browser pages (`ui_url`, only r
 emails) point there too. The developer tools in the app's dev build show service health, the session JWT
 and a log of its calls.
 
+## Closed beta: testers' accounts
+On the servers sign-up is closed (`ARET_SIGNUP_OPEN=false` in `.env`): the team creates each tester's
+account and sends them the credentials. Their username is a Pokémon name, a pseudonym that says nothing
+about them; their email is only for the account.
+
+```bash
+docker compose exec identity /service admin add-tester tester@example.org          # a free Pokémon name
+docker compose exec identity /service admin add-tester tester@example.org pikachu  # this one
+docker compose exec identity /service admin reset-password pikachu                 # forgot the password
+```
+
+`add-tester` prints the username and a generated password (16 characters, no look-alikes) to send to the
+tester, who can change the password in the app. The email is marked verified, since no email is sent
+yet: there's no mailbox, so Kratos's codes go to Mailpit. `reset-password` replaces the recovery email:
+a new password, and the account is signed out everywhere.
+
+**To open Aret to everyone later:** a mailbox for `no-reply@<domain>`, then in `.env`
+`ARET_SMTP_URL=smtps://…` and `ARET_MAIL_FROM=no-reply@<domain>` (Kratos sends the verification and
+recovery codes), and `ARET_SIGNUP_OPEN=true`. In the app, turn the closed beta off (aret-app,
+`config/prod.json`) so sign-up and password recovery show again.
+
 ## Login check (session JWTs)
 Two tokens, like an access and a refresh token. The **Kratos session** (a token in the phone's
 Keychain or Keystore, an HTTP-only cookie on the web) lasts **30 days** and only buys JWTs; logout and a

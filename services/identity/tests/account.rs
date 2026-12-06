@@ -30,6 +30,12 @@ struct FakeKratosState {
     sessions_revoked: Mutex<Vec<Uuid>>,
     deleted: Mutex<Vec<Uuid>>,
     broken: Mutex<bool>,
+    /// Accounts created through the admin API: username → id, and each one's password, verified
+    /// email and traits.
+    usernames: Mutex<HashMap<String, Uuid>>,
+    passwords: Mutex<HashMap<Uuid, String>>,
+    verified: Mutex<HashMap<Uuid, bool>>,
+    traits: Mutex<HashMap<Uuid, Value>>,
 }
 
 impl FakeKratosState {
@@ -41,7 +47,8 @@ impl FakeKratosState {
     }
 }
 
-/// A fake Kratos admin API: list (optionally by email), delete, patch the state, revoke sessions.
+/// A fake Kratos admin API: list (optionally by email or username), create, read, replace, delete,
+/// patch the state, revoke sessions.
 async fn fake_kratos(state: Arc<FakeKratosState>) -> String {
     use axum::routing::{delete, get};
 
@@ -50,11 +57,16 @@ async fn fake_kratos(state: Arc<FakeKratosState>) -> String {
         Query(query): Query<HashMap<String, String>>,
     ) -> axum::Json<Vec<Value>> {
         let ids: Vec<Uuid> = match query.get("credentials_identifier") {
-            Some(email) => state
+            Some(identifier) => state
                 .emails
                 .lock()
                 .expect("not poisoned")
-                .get(email)
+                .get(identifier)
+                .or(state
+                    .usernames
+                    .lock()
+                    .expect("not poisoned")
+                    .get(identifier))
                 .copied()
                 .into_iter()
                 .collect(),
@@ -104,9 +116,79 @@ async fn fake_kratos(state: Arc<FakeKratosState>) -> String {
         StatusCode::NO_CONTENT
     }
 
+    async fn create(
+        State(state): State<Arc<FakeKratosState>>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> (StatusCode, axum::Json<Value>) {
+        let email = body["traits"]["email"].as_str().expect("email").to_owned();
+        let username = body["traits"]["username"]
+            .as_str()
+            .expect("username")
+            .to_owned();
+        let mut emails = state.emails.lock().expect("not poisoned");
+        let mut usernames = state.usernames.lock().expect("not poisoned");
+        if emails.contains_key(&email) || usernames.contains_key(&username) {
+            return (
+                StatusCode::CONFLICT,
+                axum::Json(json!({ "error": { "code": 409 } })),
+            );
+        }
+        let id = Uuid::new_v4();
+        emails.insert(email, id);
+        usernames.insert(username, id);
+        let password = body["credentials"]["password"]["config"]["password"].as_str();
+        state
+            .passwords
+            .lock()
+            .expect("not poisoned")
+            .insert(id, password.expect("a password").to_owned());
+        let verified = body["verifiable_addresses"][0]["verified"].as_bool() == Some(true);
+        state
+            .verified
+            .lock()
+            .expect("not poisoned")
+            .insert(id, verified);
+        state
+            .traits
+            .lock()
+            .expect("not poisoned")
+            .insert(id, body["traits"].clone());
+        state.identities.lock().expect("not poisoned").push(id);
+        (StatusCode::CREATED, axum::Json(json!({ "id": id })))
+    }
+    async fn read(
+        State(state): State<Arc<FakeKratosState>>,
+        Path(id): Path<Uuid>,
+    ) -> axum::Json<Value> {
+        let traits = state.traits.lock().expect("not poisoned").get(&id).cloned();
+        axum::Json(json!({
+            "id": id, "schema_id": "default", "state": "active", "traits": traits.expect("known"),
+        }))
+    }
+    async fn replace(
+        State(state): State<Arc<FakeKratosState>>,
+        Path(id): Path<Uuid>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> StatusCode {
+        // Only the password changes: the rest of the identity is sent back as it was
+        let traits = state.traits.lock().expect("not poisoned").get(&id).cloned();
+        assert_eq!(Some(&body["traits"]), traits.as_ref());
+        assert_eq!(body["state"], "active");
+        let password = body["credentials"]["password"]["config"]["password"].as_str();
+        state
+            .passwords
+            .lock()
+            .expect("not poisoned")
+            .insert(id, password.expect("a password").to_owned());
+        StatusCode::OK
+    }
+
     let router = Router::new()
-        .route("/admin/identities", get(list))
-        .route("/admin/identities/{id}", delete(remove).patch(patch))
+        .route("/admin/identities", get(list).post(create))
+        .route(
+            "/admin/identities/{id}",
+            get(read).put(replace).delete(remove).patch(patch),
+        )
         .route("/admin/identities/{id}/sessions", delete(revoke))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -167,13 +249,15 @@ impl TestApi {
 
     /// Runs an admin command.
     async fn admin(&self, pool: &PgPool, command: &str, account: &str) -> Result<String, String> {
-        aret_identity::admin::run(
-            pool,
-            &self.kratos_admin,
-            &[command.to_owned(), account.to_owned()],
-        )
-        .await
-        .map_err(|error| error.to_string())
+        self.admin_args(pool, &[command, account]).await
+    }
+
+    /// Runs an admin command with any arguments.
+    async fn admin_args(&self, pool: &PgPool, args: &[&str]) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        aret_identity::admin::run(pool, &self.kratos_admin, &args)
+            .await
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -525,5 +609,100 @@ async fn tracks_purge_confirmations() {
         .await
         .expect("query");
     assert!(overdue.is_empty());
+    db.drop_database().await;
+}
+
+/// The value after `label` in an admin command's output, e.g. `username: pikachu`.
+fn printed<'a>(output: &'a str, label: &str) -> &'a str {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(label))
+        .unwrap_or_else(|| panic!("no {label} in {output}"))
+        .trim()
+}
+
+#[tokio::test]
+async fn closed_beta_accounts_are_created_and_reset_by_support() {
+    let Some(db) = TestDb::try_create(&aret_identity::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db.pool).await;
+
+    // A Pokémon name, a generated password, the email verified, recorded here at once
+    let added = api
+        .admin_args(&db.pool, &["add-tester", " Tester@Example.org "])
+        .await
+        .expect("add a tester");
+    let username = printed(&added, "username:").to_owned();
+    let password = printed(&added, "password:").to_owned();
+    assert!(
+        aret_identity::admin::TESTER_NAMES
+            .split_whitespace()
+            .any(|name| name == username),
+        "{added}"
+    );
+    let id = api.kratos.emails.lock().expect("not poisoned")["tester@example.org"];
+    assert_eq!(
+        api.kratos.passwords.lock().expect("not poisoned")[&id],
+        password
+    );
+    assert!(
+        api.kratos.verified.lock().expect("not poisoned")[&id],
+        "email already verified"
+    );
+    assert_eq!(
+        usernames::current(&db.pool, id).await.expect("read"),
+        Some(username.clone())
+    );
+
+    // The same email twice, a reserved word, a taken name: refused, nothing created
+    let again = api
+        .admin_args(&db.pool, &["add-tester", "tester@example.org"])
+        .await;
+    assert!(again.is_err_and(|e| e.contains("already has an account")));
+    let reserved = api
+        .admin_args(&db.pool, &["add-tester", "second@example.org", "admin"])
+        .await;
+    assert!(reserved.is_err_and(|e| e.contains("reserved")));
+    let taken = api
+        .admin_args(&db.pool, &["add-tester", "second@example.org", &username])
+        .await;
+    assert!(taken.is_err_and(|e| e.contains("taken")));
+    assert_eq!(api.kratos.identities.lock().expect("not poisoned").len(), 1);
+
+    // A name of our choice
+    let chosen = if username == "eevee" {
+        "ditto"
+    } else {
+        "eevee"
+    };
+    let second = api
+        .admin_args(&db.pool, &["add-tester", "second@example.org", chosen])
+        .await
+        .expect("add with a name");
+    assert_eq!(printed(&second, "username:"), chosen);
+
+    // No recovery email yet: support gives a new password, and every session ends
+    let reset = api
+        .admin(&db.pool, "reset-password", &username)
+        .await
+        .expect("reset by username");
+    let new_password = reset
+        .split("new password ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("a new password");
+    assert_ne!(new_password, password);
+    assert_eq!(
+        api.kratos.passwords.lock().expect("not poisoned")[&id],
+        new_password
+    );
+    assert!(
+        api.kratos
+            .sessions_revoked
+            .lock()
+            .expect("not poisoned")
+            .contains(&id)
+    );
     db.drop_database().await;
 }
