@@ -59,15 +59,24 @@
         ]
       }
     },
-    "/api/places/v1/maps/{z}/{x}/{y}": {
+    "/api/places/v1/maps/{tileset}/{z}/{x}/{y}": {
       "get": {
         "tags": [
           "places"
         ],
-        "summary": "`GET /v1/maps/{z}/{x}/{y}`: one vector tile of the basemap.",
-        "description": "One vector tile (Mapbox Vector Tile) of the basemap of all of Italy, from OpenStreetMap (ODbL), as stored: gzip-compressed with `Content-Encoding: gzip`. Kept a day by the device; the map changes monthly.",
+        "summary": "`GET /v1/maps/{tileset}/{z}/{x}/{y}`: one tile.",
+        "description": "One map tile, as stored. `basemap`: all of Italy, Mapbox Vector Tile, OpenMapTiles schema, from OpenStreetMap (ODbL). `routes`: the pre-built routes, Mapbox Vector Tile, layer `routes` (ODbL). `terrain`: the relief, Terrain-RGB PNG, 512 px, from TINITALY/INGV (CC BY 4.0). Vector tiles come gzip-compressed with `Content-Encoding: gzip`. Kept a day by the device.",
         "operationId": "tile",
         "parameters": [
+          {
+            "name": "tileset",
+            "in": "path",
+            "description": "Which tiles",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Tileset"
+            }
+          },
           {
             "name": "z",
             "in": "path",
@@ -115,6 +124,16 @@
                     "minimum": 0
                   }
                 }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
               }
             }
           },
@@ -132,7 +151,7 @@
             }
           },
           "503": {
-            "description": "The basemap isn't downloaded on this server yet",
+            "description": "These tiles aren't downloaded on this server yet",
             "content": {
               "application/problem+json": {
                 "schema": {

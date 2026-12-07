@@ -212,18 +212,14 @@ services:
       RUST_LOG: info
       # Role `places` owns schema `places` in database `aret` (dev/postgres/setup.sh)
       DATABASE_URL: postgres://places:${PLACES_DB_PASSWORD:?run scripts/dev-env.sh}@postgres:5432/aret
-      # Where the weekly catalogue is published (aret-maps); a local folder works too, e.g.
-      # mount ../aret-maps/out/catalogue and set /catalogue
-      PLACES_CATALOGUE: https://aret-tiles.pages.dev/catalogue/
       # Route planning (POST /v1/plan): Valhalla from the `routing` profile; without it, plans
-      # answer 503. Elevation from aret-maps' published terrain tiles.
+      # answer 503
       ROUTING_URL: http://routing:8002/
-      TERRAIN_TILES: https://aret-tiles.pages.dev/terrain/
       # Every call needs a login: Kratos's public keys check the session JWT (crates/aret-auth)
       ARET_JWKS_PATH: /run/aret/jwks.public.json
       ARET_JWT_ISSUER: ${ARET_PUBLIC_URL:-http://127.0.0.1:8080}/kratos/
-      # The basemap of all of Italy (README, "Maps"), served as /v1/maps/{z}/{x}/{y}; 503 until
-      # downloaded
+      # The maps folder (README, "Maps"): tiles served as /v1/maps/{tileset}/{z}/{x}/{y} (503 until
+      # downloaded), the catalogue in catalogue/, elevation for planned routes from terrain.pmtiles
       ARET_MAPS_DIR: /maps
     volumes:
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
@@ -272,11 +268,11 @@ services:
 
   routing:   # Valhalla (ADR-0006): routes over every path, track and road, for "plan your own route"
     image: ghcr.io/valhalla/valhalla-scripted:3.9.3   # MIT; amd64 + arm64
-    profiles: ["routing"]   # needs the extract: run aret-maps/scripts/build-routing.sh first
+    profiles: ["routing"]   # needs the graph in the maps folder (README, "Maps")
     volumes:
-      # aret-maps' cut of the pilot region (pilot.osm.pbf); Valhalla writes its graph next to it on
-      # first start (a few minutes), then reuses it. Delete valhalla_tiles.tar to rebuild.
-      - ${ARET_ROUTING_DIR:-../aret-maps/out/routing}:/custom_files
+      # The routing graph of all of Italy from aret-maps' release (valhalla_tiles.tar, admins.sqlite);
+      # Valhalla writes its valhalla.json next to them
+      - ${ARET_MAPS_FOLDER:-./dev/maps}/routing:/custom_files
     environment:
       use_tiles_ignore_pbf: "True"
       # No Valhalla elevation data (ADR-0019): we read elevation from TINITALY ourselves, so it would

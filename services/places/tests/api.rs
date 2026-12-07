@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aret_auth::testing::TestKeys;
-use aret_places::catalogue::{self, CatalogueError, Source, Update};
+use aret_places::catalogue::{self, CatalogueError, Update};
 use aret_testing::TestDb;
 use axum::Router;
 use axum::body::Body;
@@ -22,9 +22,8 @@ fn fixture() -> PathBuf {
 /// A test database with the fixture catalogue loaded.
 async fn loaded_db() -> Option<TestDb> {
     let db = TestDb::try_create(&aret_places::db::MIGRATOR).await?;
-    let source = Source::Folder(fixture());
     assert_eq!(
-        catalogue::update(&db.pool, &source).await.expect("load"),
+        catalogue::update(&db.pool, &fixture()).await.expect("load"),
         Update::Loaded(32, 81)
     );
     Some(db)
@@ -82,9 +81,10 @@ async fn answers_503_until_a_catalogue_is_loaded() {
 #[tokio::test]
 async fn loads_once_then_skips_an_unchanged_catalogue() {
     let Some(db) = loaded_db().await else { return };
-    let source = Source::Folder(fixture());
     assert_eq!(
-        catalogue::update(&db.pool, &source).await.expect("check"),
+        catalogue::update(&db.pool, &fixture())
+            .await
+            .expect("check"),
         Update::Unchanged
     );
     let counts: (i64, i64) =
@@ -222,7 +222,7 @@ async fn route_detail_and_gpx() {
 }
 
 #[tokio::test]
-async fn a_bad_download_keeps_the_loaded_catalogue() {
+async fn a_bad_file_keeps_the_loaded_catalogue() {
     let Some(db) = loaded_db().await else { return };
     // Same files, but version.json announces different content: the checksum check must fail
     let broken = std::env::temp_dir().join(format!("places-broken-{}", std::process::id()));
@@ -237,7 +237,7 @@ async fn a_bad_download_keeps_the_loaded_catalogue() {
     version["files"]["routes"]["sha256"] = Value::from("0".repeat(64));
     std::fs::write(broken.join("version.json"), version.to_string()).expect("write");
 
-    let result = catalogue::update(&db.pool, &Source::Folder(broken)).await;
+    let result = catalogue::update(&db.pool, &broken).await;
     assert!(
         matches!(result, Err(CatalogueError::Checksum(_))),
         "{result:?}"
@@ -451,13 +451,15 @@ async fn every_call_needs_a_login() {
 }
 
 #[tokio::test]
-async fn serves_the_basemap_behind_the_login() {
+async fn serves_map_tiles_behind_the_login() {
+    use aret_places::maps::{Maps, Tileset};
     use std::io::Read;
 
-    // A real PMTiles basemap with one gzip-compressed tile, as Planetiler writes them
+    // A real PMTiles basemap with one gzip-compressed tile, as Planetiler writes them, and terrain
+    // tiles (PNG, stored as is); no route tiles yet
     let dir = std::env::temp_dir().join(format!("aret-maps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("maps folder");
-    let file = std::fs::File::create(dir.join(aret_places::maps::BASEMAP_FILE)).expect("file");
+    let file = std::fs::File::create(dir.join(Tileset::Basemap.file())).expect("file");
     let mut writer = pmtiles::PmTilesWriter::new(pmtiles::TileType::Mvt)
         .tile_compression(pmtiles::Compression::Gzip)
         .min_zoom(0)
@@ -467,6 +469,12 @@ async fn serves_the_basemap_behind_the_login() {
     let coord = pmtiles::TileCoord::new(7, 67, 46).expect("tile");
     writer.add_tile(coord, b"a vector tile").expect("add");
     writer.finalize().expect("finalize");
+    let file = std::fs::File::create(dir.join(Tileset::Terrain.file())).expect("file");
+    let mut writer = pmtiles::PmTilesWriter::new(pmtiles::TileType::Png)
+        .create(file)
+        .expect("writer");
+    writer.add_tile(coord, b"a png").expect("add");
+    writer.finalize().expect("finalize");
 
     // Refused before any query: a pool that never connects is enough
     let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
@@ -475,10 +483,9 @@ async fn serves_the_basemap_behind_the_login() {
         "Bearer {}",
         keys.token_for("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
     );
-    let basemap = aret_places::maps::Basemap::open(&dir).await.expect("open");
-    assert!(basemap.is_some());
+    let maps = Maps::open(&dir).await.expect("open");
     let router = aret_places::router(
-        aret_places::AppState::new(pool.clone()).with_basemap(basemap),
+        aret_places::AppState::new(pool.clone()).with_maps(maps),
         Arc::new(keys.verifier()),
     );
     let call = |uri: &str, login: Option<&str>| {
@@ -492,7 +499,7 @@ async fn serves_the_basemap_behind_the_login() {
     };
 
     // The tile as stored, gzip-compressed, with the headers the map needs
-    let response = call("/v1/maps/7/67/46", Some(&login))
+    let response = call("/v1/maps/basemap/7/67/46", Some(&login))
         .await
         .expect("response");
     assert_eq!(response.status(), StatusCode::OK);
@@ -512,6 +519,14 @@ async fn serves_the_basemap_behind_the_login() {
         .expect("gzip");
     assert_eq!(tile, b"a vector tile");
 
+    // A PNG, not compressed
+    let response = call("/v1/maps/terrain/7/67/46", Some(&login))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/png");
+    assert!(response.headers().get("content-encoding").is_none());
+
     // No tile there, not a tile, no login
     let status = |uri: &'static str, login: Option<String>| {
         let call = &call;
@@ -523,30 +538,27 @@ async fn serves_the_basemap_behind_the_login() {
         }
     };
     assert_eq!(
-        status("/v1/maps/7/0/0", Some(login.clone())).await,
+        status("/v1/maps/basemap/7/0/0", Some(login.clone())).await,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        status("/v1/maps/40/0/0", Some(login.clone())).await,
+        status("/v1/maps/basemap/40/0/0", Some(login.clone())).await,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
-        status("/v1/maps/7/67/46", None).await,
+        status("/v1/maps/hillshade/7/67/46", Some(login.clone())).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status("/v1/maps/basemap/7/67/46", None).await,
         StatusCode::UNAUTHORIZED
     );
+    // Not downloaded yet
+    assert_eq!(
+        status("/v1/maps/routes/7/67/46", Some(login.clone())).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 
-    // A server without the basemap yet
-    let (without, login) = logged_in(&pool);
-    let response = without
-        .oneshot(
-            Request::get("/v1/maps/7/67/46")
-                .header(AUTHORIZATION, login)
-                .body(Body::empty())
-                .expect("valid request"),
-        )
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
