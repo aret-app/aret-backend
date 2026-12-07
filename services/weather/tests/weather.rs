@@ -33,6 +33,22 @@ fn anchor() -> i64 {
     now - now.rem_euclid(3_600)
 }
 
+/// When the rain begins for the test hike: the first whole hour at least 2 hours from now that is
+/// between 09:00 and 14:00 in Italy. The hike starts 25 minutes before, so it is a morning or midday
+/// walk inside the forecast's 24 hours that never crosses midnight, whenever the test runs.
+fn rain_from() -> i64 {
+    (2..=26)
+        .map(|hours| anchor() + hours * 3600)
+        .find(|&time| {
+            let at = OffsetDateTime::from_unix_timestamp(time).expect("time");
+            (9..=14).contains(
+                &at.to_offset(aret_weather::alerts::italian_offset(at))
+                    .hour(),
+            )
+        })
+        .expect("09:00 to 14:00 comes every day")
+}
+
 /// Starts `app` on a free local port.
 async fn serve(app: Router) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -61,17 +77,18 @@ fn pixels(png: &[u8]) -> Vec<u8> {
     pixels
 }
 
-/// Open-Meteo: 48 hours per location, rain likely from 13 hours after the anchor, a storm from 15.
+/// Open-Meteo: 48 hours per location, rain likely from [`rain_from`], a storm 2 hours later.
 async fn fake_forecast(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
     let start = anchor();
+    let rain = rain_from();
     let times: Vec<i64> = (1..=48).map(|h| start - 86_400 + h * 3600).collect();
-    let rainy = |time: i64| time > start + 13 * 3600;
+    let rainy = |time: i64| time > rain;
     let location = json!({
         "hourly": {
             "time": times,
             "precipitation": times.iter().map(|&t| if rainy(t) { 2.0 } else { 0.0 }).collect::<Vec<_>>(),
             "precipitation_probability": times.iter().map(|&t| if rainy(t) { 80 } else { 5 }).collect::<Vec<_>>(),
-            "weather_code": times.iter().map(|&t| if t > start + 15 * 3600 { 95 } else { 3 }).collect::<Vec<_>>(),
+            "weather_code": times.iter().map(|&t| if t > rain + 2 * 3600 { 95 } else { 3 }).collect::<Vec<_>>(),
         }
     });
     let count = query["latitude"].split(',').count();
@@ -277,11 +294,11 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, _) = call(&app, get_json("/v1/forecast?lat=45.5&lon=9.2")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "Milan is outside the region");
 
-    // A 4 km walk north from 10.3 E, 44.0 N, starting 12 h 35 min from the anchor at 1.5 × DIN time
+    // A 4 km walk north from 10.3 E, 44.0 N, at 1.5 × DIN time, starting 25 minutes before the rain
     let points: Vec<[f64; 3]> = (0..51)
         .map(|i| [10.3, 44.0 + f64::from(i) * 0.00072, 600.0])
         .collect();
-    let start = OffsetDateTime::from_unix_timestamp(anchor() + 12 * 3600 + 35 * 60).expect("time");
+    let start = OffsetDateTime::from_unix_timestamp(rain_from() - 25 * 60).expect("time");
     let body_json = json!({
         "points": points,
         "start": start.format(&time::format_description::well_known::Rfc3339).expect("format"),
@@ -291,7 +308,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let rain: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(rain["duration_min"], 90);
-    // Hour 13 is reached after 25 minutes at 1.5 × 15 min/km (1.1 km): the 1.5 km sample is the first rainy one
+    // The rain is reached after 25 minutes at 1.5 × 15 min/km (1.1 km): the 1.5 km sample is the first rainy one
     assert_eq!(rain["rain_likely_from"]["distance_m"], 1500.0);
     assert_eq!(rain["storm_risk_from"], Value::Null);
     assert_eq!(rain["beyond_forecast"], false);
