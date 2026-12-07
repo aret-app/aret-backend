@@ -194,9 +194,9 @@ impl AlertCache {
     }
 }
 
-/// The calendar day in Italy at `time`: CET, and CEST from the last Sunday of March to the last
-/// Sunday of October (switching at 01:00 UTC, as everywhere in the EU).
-pub fn italian_date(time: OffsetDateTime) -> Date {
+/// Italy's offset from UTC at `time`: CET, and CEST from the last Sunday of March to the last Sunday
+/// of October (switching at 01:00 UTC, as everywhere in the EU).
+pub fn italian_offset(time: OffsetDateTime) -> UtcOffset {
     let utc = time.to_offset(UtcOffset::UTC);
     let switch = |month| {
         let last = Date::from_calendar_date(
@@ -213,7 +213,12 @@ pub fn italian_date(time: OffsetDateTime) -> Date {
             .assume_utc()
     };
     let summer = utc >= switch(Month::March) && utc < switch(Month::October);
-    (utc + time::Duration::hours(if summer { 2 } else { 1 })).date()
+    UtcOffset::from_hms(if summer { 2 } else { 1 }, 0, 0).expect("a valid offset")
+}
+
+/// The calendar day in Italy at `time`.
+pub fn italian_date(time: OffsetDateTime) -> Date {
+    time.to_offset(italian_offset(time)).date()
 }
 
 /// Reads one day of the bulletin `name` (its GeoJSON) for `date`.
