@@ -1056,7 +1056,7 @@
           "weather"
         ],
         "summary": "`GET /v1/forecast?lat=&lon=`: hourly rain at the grid point nearest to a place.",
-        "description": "Hourly rain for the next 48 hours at the forecast grid point on land (0.15°, about 15 km) nearest to the place. Values cover the hour before each time.",
+        "description": "Hourly rain for the next 24 hours at the forecast grid point on land (0.15°, about 15 km) nearest to the place. Values cover the hour before each time.",
         "operationId": "forecast",
         "parameters": [
           {
@@ -1395,7 +1395,7 @@
           },
           "stale": {
             "type": "boolean",
-            "description": "True when the forecast is older than two refresh intervals (24 hours by default)."
+            "description": "True when the forecast is older than two refresh intervals (12 hours by default)."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",
@@ -2384,7 +2384,7 @@
           },
           "stale": {
             "type": "boolean",
-            "description": "True when the forecast is older than two refresh intervals (24 hours by default)."
+            "description": "True when the forecast is older than two refresh intervals (12 hours by default)."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",

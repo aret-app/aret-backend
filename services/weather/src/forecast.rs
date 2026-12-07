@@ -1,9 +1,10 @@
 //! Rain forecast: Open-Meteo (CC BY 4.0, free for non-commercial use under 10,000 calls a day).
 //!
-//! weather-svc fetches hourly rain for a 0.15° grid (about 15 km) over the region every 12 hours,
-//! only at the points on Italian land ([`LAND_POINTS`]: one call each, 1,810 for all of Italy, 3,620
-//! calls a day) and answers every question from that copy, so no hiker's position ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute
-//! hourly values, so the answers are hourly too: finer steps would only be interpolation.
+//! weather-svc fetches hourly rain for a 0.15° grid (about 15 km) over the region every 6 hours,
+//! only at the points on Italian land ([`LAND_POINTS`]: one call each, 1,810 for all of Italy, 7,240
+//! calls a day) and answers every question from that copy, 24 hours ahead, so no hiker's position
+//! ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute hourly values, so the
+//! answers are hourly too: finer steps would only be interpolation.
 //!
 //! The number of calls never depends on the number of hikers, and three safeguards keep it down
 //! when things go wrong:
@@ -31,7 +32,7 @@ pub const GRID_STEP: f64 = 0.15;
 /// Environment variable: hours between fetches (1–24).
 pub const REFRESH_ENV: &str = "WEATHER_FORECAST_REFRESH_HOURS";
 /// How often the grid is fetched again by default: the models behind it run every 3 to 12 hours.
-pub const DEFAULT_REFRESH: Duration = Duration::from_secs(12 * 60 * 60);
+pub const DEFAULT_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
 /// First wait after a failed fetch; it doubles with each failure in a row.
 const RETRY: Duration = Duration::from_secs(10 * 60);
 /// Grid points per request.
@@ -56,7 +57,8 @@ fn minutes(sizes: &[usize]) -> Vec<u32> {
         })
         .collect()
 }
-/// Days asked for, from midnight UTC: three, so even late in the day 48 hours lie ahead.
+/// Days asked for, from midnight UTC: three, so 24 hours lie ahead even from a grid fetched late in
+/// the evening and a refresh or two old.
 const FORECAST_DAYS: u8 = 3;
 
 /// Fetching the forecast failed.
@@ -619,7 +621,7 @@ pub(crate) mod tests {
     fn waits_longer_after_each_failure() {
         let refresh = DEFAULT_REFRESH;
         let minutes = |failures| retry_wait(failures, refresh, None).as_secs() / 60;
-        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 720]);
+        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 360]);
         // Open-Meteo's Retry-After wins when longer
         assert_eq!(
             retry_wait(1, refresh, Some(Duration::from_secs(3600))),

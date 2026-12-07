@@ -93,15 +93,24 @@ impl Store {
         self.load_json(CALLS_FILE).await.unwrap_or_default()
     }
 
-    /// Saves one radar frame's tiles.
+    /// Saves one radar frame's tiles: into `<id>.part`, renamed to `<id>` once complete, so a
+    /// restart midway never leaves a frame with holes (loading skips `.part`; pruning removes it).
     pub async fn save_frame(&self, frame: &Frame) -> std::io::Result<()> {
-        let folder = self.dir.join(RADAR_DIR).join(frame.id());
-        tokio::fs::create_dir_all(&folder).await?;
+        let radar = self.dir.join(RADAR_DIR);
+        let partial = radar.join(format!("{}.part", frame.id()));
+        if tokio::fs::try_exists(&partial).await? {
+            tokio::fs::remove_dir_all(&partial).await?;
+        }
+        tokio::fs::create_dir_all(&partial).await?;
         for (tile, png) in &frame.tiles {
             let name = format!("{}-{}-{}.png", tile.zoom, tile.x, tile.y);
-            self.write(&folder.join(name), png).await?;
+            self.write(&partial.join(name), png).await?;
         }
-        Ok(())
+        let folder = radar.join(frame.id());
+        if tokio::fs::try_exists(&folder).await? {
+            tokio::fs::remove_dir_all(&folder).await?;
+        }
+        tokio::fs::rename(&partial, &folder).await
     }
 
     /// Saved radar frames newer than `since`, oldest first.
@@ -266,6 +275,26 @@ mod tests {
             .keep_frames(&["202612011200".to_owned()])
             .await
             .expect("prune");
+        assert_eq!(
+            store.load_frames(datetime!(2026-12-01 09:00 UTC)).await,
+            vec![frame(new)]
+        );
+
+        // A save cut short by a restart: never loaded, removed by the next pruning
+        let cut = dir.join(RADAR_DIR).join("202612011205.part");
+        std::fs::create_dir_all(&cut).expect("partial frame");
+        std::fs::write(cut.join("8-135-92.png"), b"\x89PNG").expect("one tile of many");
+        assert_eq!(
+            store.load_frames(datetime!(2026-12-01 09:00 UTC)).await,
+            vec![frame(new)]
+        );
+        store
+            .keep_frames(&["202612011200".to_owned()])
+            .await
+            .expect("prune");
+        assert!(!cut.exists());
+        // Saving a frame again replaces it whole
+        store.save_frame(&frame(new)).await.expect("save again");
         assert_eq!(
             store.load_frames(datetime!(2026-12-01 09:00 UTC)).await,
             vec![frame(new)]
