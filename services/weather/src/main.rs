@@ -16,9 +16,11 @@ use aret_weather::store::{self, Store};
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8084;
 
-/// `name` parsed from the environment, or `default` when unset.
+/// `name` parsed from the environment, or `default` when unset or empty (Compose passes unset
+/// variables through as empty).
 fn from_env<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
     match std::env::var(name) {
+        Ok(text) if text.trim().is_empty() => Ok(default),
         Ok(text) => text
             .trim()
             .parse()

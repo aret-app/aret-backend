@@ -13,7 +13,8 @@ aret-auth.workspace = true
 aret-common.workspace = true
 aret-events.workspace = true
 axum.workspace = true
-reqwest.workspace = true
+# query: builds and encodes query strings (Kratos admin lookups)
+reqwest = { workspace = true, features = ["query"] }
 serde.workspace = true
 serde_json.workspace = true
 utoipa.workspace = true

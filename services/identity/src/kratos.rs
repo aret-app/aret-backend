@@ -214,14 +214,11 @@ impl KratosAdmin {
 
     /// The identity signing in with `identifier` (an email or a username), if any.
     pub async fn find_by_identifier(&self, identifier: &str) -> Result<Option<Uuid>, KratosError> {
-        let url = format!(
-            "{}/admin/identities?credentials_identifier={}",
-            self.base_url,
-            percent_encode(identifier)
-        );
+        let url = format!("{}/admin/identities", self.base_url);
         let identities: Vec<IdentityId> = self
             .client
             .get(&url)
+            .query(&[("credentials_identifier", identifier)])
             .send()
             .await?
             .error_for_status()?
@@ -256,18 +253,6 @@ impl KratosAdmin {
             next_token,
         ))
     }
-}
-
-/// `text` for a URL query value: every byte except unreserved ones (RFC 3986) as `%XX`.
-fn percent_encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(byte).to_string()
-            }
-            other => format!("%{other:02X}"),
-        })
-        .collect()
 }
 
 /// The `page_token` of the `rel="next"` entry in a Link header, e.g.
@@ -405,15 +390,6 @@ pub async fn run_catch_up(pool: PgPool, kratos: KratosAdmin, interval: Duration)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn encodes_emails_for_the_query() {
-        assert_eq!(
-            percent_encode("mario+aret@example.it"),
-            "mario%2Baret%40example.it"
-        );
-        assert_eq!(percent_encode("a.b_c-d~e"), "a.b_c-d~e");
-    }
 
     #[test]
     fn finds_the_next_page_token() {
