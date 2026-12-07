@@ -323,18 +323,27 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     assert_eq!(status, StatusCode::OK);
     let rain: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(rain["alerts_checked"], true);
-    assert_eq!(
-        rain["alerts"],
-        json!([{
-            "date": aret_weather::alerts::italian_date(start).to_string(),
-            "zone": "Serchio-Garfagnana-Lima",
-            "level": "orange",
-            "storms": "orange",
-            "floods": null,
-            "landslides": "yellow",
-            "distance_m": 0.0,
-        }])
-    );
+    // One entry per Italian day the 90-minute walk touches: two when it crosses midnight
+    let mut days = vec![aret_weather::alerts::italian_date(start)];
+    let end = aret_weather::alerts::italian_date(start + time::Duration::minutes(90));
+    if end != days[0] {
+        days.push(end);
+    }
+    let expected: Vec<Value> = days
+        .iter()
+        .map(|day| {
+            json!({
+                "date": day.to_string(),
+                "zone": "Serchio-Garfagnana-Lima",
+                "level": "orange",
+                "storms": "orange",
+                "floods": null,
+                "landslides": "yellow",
+                "distance_m": 0.0,
+            })
+        })
+        .collect();
+    assert_eq!(rain["alerts"], json!(expected));
     assert_eq!(rain["alerts_data"]["license"], "CC BY 4.0");
 
     let request = Request::post("/v1/route")
