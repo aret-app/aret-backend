@@ -549,3 +549,29 @@ async fn serves_the_basemap_behind_the_login() {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
+
+#[tokio::test]
+async fn planning_takes_2_to_8_points_checked_before_anything_else() {
+    // Checked before the routing engine and the database: no Valhalla, a pool that never connects
+    let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
+    let point = "[10.34,44.05]";
+    for (count, expected) in [
+        (1, StatusCode::BAD_REQUEST),
+        (9, StatusCode::BAD_REQUEST),
+        (8, StatusCode::SERVICE_UNAVAILABLE), // fine, but no routing engine in tests
+    ] {
+        let (router, login) = logged_in(&pool);
+        let body = format!(r#"{{"points":[{}]}}"#, vec![point; count].join(","));
+        let response = router
+            .oneshot(
+                Request::post("/v1/plan")
+                    .header("content-type", "application/json")
+                    .header(AUTHORIZATION, login)
+                    .body(Body::from(body))
+                    .expect("valid request"),
+            )
+            .await
+            .expect("router never fails");
+        assert_eq!(response.status(), expected, "{count} points");
+    }
+}

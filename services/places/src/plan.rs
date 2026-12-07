@@ -37,7 +37,7 @@ use crate::tours::Graded;
 /// Environment variable: Valhalla's base URL, e.g. `http://routing:8002/`.
 pub const ROUTING_ENV: &str = "ROUTING_URL";
 /// Most points (start, waypoints, destination) in one plan.
-pub const MAX_POINTS: usize = 12;
+pub const MAX_POINTS: usize = 8;
 /// Hardest SAC grade there is: asking Valhalla for it means no limit.
 const NO_LIMIT_SAC: u8 = 6;
 /// A point must be this close to a path or road.
@@ -258,7 +258,7 @@ fn hardest(stretches: &[Graded]) -> Option<String> {
 #[schema(example = json!({"points": [[10.342544, 44.052598], [10.324105, 44.034456]], "round_trip": true}))]
 pub struct PlanRequest {
     /// [longitude, latitude] of the start, the waypoints in order, and the destination (for a round
-    /// trip, the last point is where you turn back).
+    /// trip, the last point is where you turn back): 2 to 8 points.
     #[schema(value_type = Vec<Vec<f64>>)]
     pub points: Vec<[f64; 2]>,
     /// Come back to the start.
@@ -283,20 +283,22 @@ pub struct Planned {
     pub shared_back: Option<f64>,
 }
 
-/// Plans a route for `request`.
-pub async fn plan(
-    routing: &Routing,
-    terrain: &Terrain,
-    request: &PlanRequest,
-) -> Result<Planned, ApiError> {
+/// What a plan request asks for, once checked: its points and the hardest grade allowed.
+struct Asked {
+    points: Vec<(f64, f64)>,
+    max_sac: u8,
+}
+
+/// Checks `request` before anything else (400 whatever the routing engine's state).
+fn check(request: &PlanRequest) -> Result<Asked, ApiError> {
     let max_sac = request.max_sac.unwrap_or(NO_LIMIT_SAC);
     if !(1..=NO_LIMIT_SAC).contains(&max_sac) {
         return Err(ApiError::bad_request("max_sac must be 1–6 (SAC T1–T6)"));
     }
     if request.points.len() < 2 || request.points.len() > MAX_POINTS {
-        return Err(ApiError::bad_request(
-            "give 2 to 12 points: start, waypoints, destination",
-        ));
+        return Err(ApiError::bad_request(&format!(
+            "give 2 to {MAX_POINTS} points: start, waypoints, destination"
+        )));
     }
     let valid =
         |&[lon, lat]: &[f64; 2]| (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat);
@@ -310,10 +312,21 @@ pub async fn plan(
         .iter()
         .map(|&[lon, lat]| (lon, lat))
         .collect();
+    Ok(Asked { points, max_sac })
+}
 
-    let mut legs = routing.routes(&points, max_sac, 0).await?.swap_remove(0);
+/// Plans the checked route `asked` (a round trip when `round_trip`).
+async fn plan(
+    routing: &Routing,
+    terrain: &Terrain,
+    asked: &Asked,
+    round_trip: bool,
+) -> Result<Planned, ApiError> {
+    let Asked { points, max_sac } = asked;
+    let (points, max_sac) = (points.as_slice(), *max_sac);
+    let mut legs = routing.routes(points, max_sac, 0).await?.swap_remove(0);
     let mut shared_back = None;
-    if request.round_trip {
+    if round_trip {
         let (first, last) = (points[0], points[points.len() - 1]);
         let out_ways: HashMap<i64, f64> = legs
             .iter()
@@ -448,12 +461,13 @@ pub async fn plan_route(
     State(terrain): State<Arc<Terrain>>,
     Json(request): Json<PlanRequest>,
 ) -> Result<Json<PlanAnswer>, ApiError> {
+    let asked = check(&request)?;
     let routing = routing.ok_or_else(not_configured)?;
     let mut data = crate::api::data_info(&pool).await?;
     data.elevation =
         Some("TINITALY/INGV, CC BY 4.0 (https://doi.org/10.13127/tinitaly/1.1)".to_owned());
     let index = cache.get(&pool).await?;
-    let planned = plan(&routing, &terrain, &request).await?;
+    let planned = plan(&routing, &terrain, &asked, request.round_trip).await?;
     Ok(Json(PlanAnswer {
         route: planned_route(&planned, &request, &index.landmarks),
         data,
@@ -474,10 +488,11 @@ pub async fn plan_gpx(
     State(terrain): State<Arc<Terrain>>,
     Json(request): Json<PlanRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let asked = check(&request)?;
     let routing = routing.ok_or_else(not_configured)?;
     crate::api::data_info(&pool).await?;
     let index = cache.get(&pool).await?;
-    let planned = plan(&routing, &terrain, &request).await?;
+    let planned = plan(&routing, &terrain, &asked, request.round_trip).await?;
     crate::api::gpx_response(
         "Planned route",
         &planned.track,

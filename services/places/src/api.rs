@@ -859,6 +859,10 @@ impl TourCache {
         if let Some(index) = slot.as_ref().filter(|index| index.version == version) {
             return Ok(std::sync::Arc::clone(index));
         }
+        // Released before building the new one: holding both doubles the memory (all of Italy is
+        // ~1.6 GB). The catalogue it's built from is already safe in the database, so a failed build
+        // is simply tried again by the next request.
+        slot.take();
         let index = std::sync::Arc::new(build_index(pool, version).await.map_err(database_error)?);
         *slot = Some(std::sync::Arc::clone(&index));
         Ok(index)
