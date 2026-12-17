@@ -221,7 +221,11 @@ services:
       # The maps folder (README, "Maps"): tiles served as /v1/maps/{tileset}/{z}/{x}/{y} (503 until
       # downloaded), the catalogue in catalogue/, elevation for planned routes from terrain.pmtiles
       ARET_MAPS_DIR: /maps
+      # The trail network, saved once per catalogue: a restart loads it in seconds instead of
+      # building it again (for all of Italy, the memory peak and a minute or more)
+      PLACES_DATA_DIR: /data
     volumes:
+      - places-data:/data
       - ./dev/secrets/jwks.public.json:/run/aret/jwks.public.json:ro
       - ${ARET_MAPS_FOLDER:-./dev/maps}:/maps:ro
     ports:
@@ -377,6 +381,7 @@ networks:
 
 volumes:
   postgres-data:
+  places-data:
   weather-data:
   nats-data:
   beszel-data:

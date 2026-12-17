@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
-use aret_places::{catalogue, db, maps, plan};
+use aret_places::{catalogue, db, maps, plan, saved};
 
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8083;
@@ -37,9 +37,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Tiles not downloaded yet answer 503; without the terrain, planned routes have no elevation
     let maps = maps::Maps::open(&maps_dir).await?;
     tracing::info!(routing = routing.is_some(), ?maps, folder = %maps_dir.display(), "maps");
+    // The trail network saved there loads at restarts instead of being built again (optional)
+    let saved_network = std::env::var(saved::DATA_DIR_ENV)
+        .ok()
+        .map(std::path::PathBuf::from);
     let state = aret_places::AppState::new(pool.clone())
         .with_routing(routing)
-        .with_maps(maps);
+        .with_maps(maps)
+        .with_saved_network(saved_network);
     // Serve at once; searches answer 503 until the first catalogue is loaded. One task: load a new
     // catalogue, then build the tours' trail network for it, never both at once (together they were
     // the memory peak at startup)

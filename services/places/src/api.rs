@@ -829,6 +829,8 @@ pub struct TourIndex {
 #[derive(Default)]
 pub struct TourCache {
     index: tokio::sync::Mutex<Option<std::sync::Arc<TourIndex>>>,
+    /// Where the network is saved ([`crate::saved`]), if anywhere.
+    saved: Option<std::path::PathBuf>,
 }
 
 /// Car parks attach to a junction or route end within this distance; villages within the second.
@@ -836,6 +838,14 @@ const CAR_PARK_REACH_M: f64 = 300.0;
 const VILLAGE_REACH_M: f64 = 800.0;
 
 impl TourCache {
+    /// An empty cache that saves the network in `saved` and loads it from there.
+    pub fn new(saved: Option<std::path::PathBuf>) -> Self {
+        Self {
+            index: tokio::sync::Mutex::default(),
+            saved,
+        }
+    }
+
     /// Builds the network for the loaded catalogue if it isn't built yet (cheap when it's current),
     /// so the build after a new catalogue never falls on a user's request.
     pub async fn warm(&self, pool: &PgPool) {
@@ -863,34 +873,62 @@ impl TourCache {
         // ~1.6 GB). The catalogue it's built from is already safe in the database, so a failed build
         // is simply tried again by the next request.
         slot.take();
-        let index = std::sync::Arc::new(build_index(pool, version).await.map_err(database_error)?);
+        let index = std::sync::Arc::new(
+            build_index(pool, version, self.saved.as_deref())
+                .await
+                .map_err(database_error)?,
+        );
         *slot = Some(std::sync::Arc::clone(&index));
         Ok(index)
     }
 }
 
-/// Route lines and profiles, car parks and villages from the database, as a [`TourIndex`].
-async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::Error> {
+/// Route lines and profiles, car parks and villages from the database, as a [`TourIndex`]. The
+/// network itself comes from `saved` when it was saved there for this catalogue version, and is
+/// saved there after building it.
+async fn build_index(
+    pool: &PgPool,
+    version: String,
+    saved: Option<&std::path::Path>,
+) -> Result<TourIndex, sqlx::Error> {
     use crate::network::{Network, RouteInput};
     use crate::tours::{Access, AccessKind};
 
     use futures_util::TryStreamExt;
 
     let fetched = std::time::Instant::now();
-    // One route at a time, converted at once, instead of every route's JSON first. With the compact
-    // junction search in `Network::build`, the peak while building went from 326 to 159 MB for the
-    // pilot region (measured on a 4 GB home server, 2026-12-03)
-    let mut routes: Vec<RouteInput> = Vec::new();
-    let mut rows = sqlx::query_as::<_, RouteRow>(
-        "SELECT osm_id, name, ref, coalesce(cai, false), difficulty, ST_AsGeoJSON(geom, 7)::jsonb, profiles \
-         FROM routes \
-         WHERE profiles IS NOT NULL",
-    )
-    .fetch(pool);
-    while let Some(row) = rows.try_next().await? {
-        routes.extend(route_input(row));
+    let loaded_network: Option<Network> = match saved {
+        Some(folder) => {
+            let (folder, wanted) = (folder.to_owned(), version.clone());
+            tokio::task::spawn_blocking(move || crate::saved::load(&folder, &wanted))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    if loaded_network.is_some() {
+        tracing::info!(
+            seconds = fetched.elapsed().as_secs_f64(),
+            "saved trail network loaded"
+        );
     }
-    drop(rows);
+    // Only without a saved network. One route at a time, converted at once, instead of every
+    // route's JSON first. With the compact junction search in `Network::build`, the peak while
+    // building went from 326 to 159 MB for the pilot region (measured on a 4 GB home server,
+    // 2026-12-03)
+    let mut routes: Vec<RouteInput> = Vec::new();
+    if loaded_network.is_none() {
+        let mut rows = sqlx::query_as::<_, RouteRow>(
+            "SELECT osm_id, name, ref, coalesce(cai, false), difficulty, ST_AsGeoJSON(geom, 7)::jsonb, profiles \
+             FROM routes \
+             WHERE profiles IS NOT NULL",
+        )
+        .fetch(pool);
+        while let Some(row) = rows.try_next().await? {
+            routes.extend(route_input(row));
+        }
+    }
     let places: Vec<(String, Option<String>, String, f64, f64)> = sqlx::query_as(
         "SELECT id, name, kind, ST_X(geom), ST_Y(geom) FROM places \
          WHERE kind = 'trailhead' OR (kind IN ('settlement', 'peak', 'pass', 'hut') AND searchable)",
@@ -910,13 +948,24 @@ async fn build_index(pool: &PgPool, version: String) -> Result<TourIndex, sqlx::
         "routes and places read for the network"
     );
     let loaded = std::time::Instant::now();
+    let saved = saved.map(std::path::Path::to_owned);
     let index = tokio::task::spawn_blocking(move || {
-        let built = std::time::Instant::now();
-        let network = Network::build(&routes);
-        tracing::info!(
-            seconds = built.elapsed().as_secs_f64(),
-            "network graph built"
-        );
+        let network = loaded_network.unwrap_or_else(|| {
+            let built = std::time::Instant::now();
+            let network = Network::build(&routes);
+            drop(routes);
+            tracing::info!(
+                seconds = built.elapsed().as_secs_f64(),
+                "network graph built"
+            );
+            if let Some(folder) = &saved {
+                match crate::saved::save(folder, &version, &network) {
+                    Ok(()) => tracing::info!("trail network saved"),
+                    Err(error) => tracing::warn!(%error, "saving the trail network failed"),
+                }
+            }
+            network
+        });
 
         // Names for unnamed car parks: the closest village (within 3 km) or named peak, pass or
         // hut (within 800 m), e.g. "car park near Piglionico"

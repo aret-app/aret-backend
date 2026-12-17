@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use geo::{Distance, Haversine, Point};
+use serde::{Deserialize, Serialize};
 
 /// Changes in the 50 m profiles counted as climbing from this size, in metres.
 const CLIMB_THRESHOLD_M: f64 = 3.0;
@@ -33,7 +34,7 @@ pub struct RouteInput {
 }
 
 /// A route an edge belongs to.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RouteRef {
     /// OpenStreetMap relation id.
     pub osm_id: i64,
@@ -44,7 +45,7 @@ pub struct RouteRef {
 }
 
 /// A stretch of trail between two junctions (or a junction and an end).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Edge {
     /// Node at the first point.
     pub a: usize,
@@ -199,7 +200,6 @@ impl Network {
         let mut node = |network: &mut Self, point: (f64, f64)| -> usize {
             *node_ids.entry(key(point)).or_insert_with(|| {
                 network.nodes.push(point);
-                network.adjacency.push(Vec::new());
                 network.nodes.len() - 1
             })
         };
@@ -260,25 +260,41 @@ impl Network {
                             descent_m,
                             routes: vec![reference.clone()],
                         });
-                        network.adjacency[a].push((id, true));
-                        network.adjacency[b].push((id, false));
-                        for &point in &line[start..=i] {
-                            let cell = cell(point);
-                            let cell_edges = network.grid.entry(cell).or_default();
-                            if cell_edges.last() != Some(&id) {
-                                cell_edges.push(id);
-                            }
-                        }
                         edge_ids.insert(dedupe, id);
                     }
                     start = i;
                 }
             }
         }
-        for (id, &point) in network.nodes.iter().enumerate() {
-            network.node_grid.entry(cell(point)).or_default().push(id);
+        Self::from_parts(network.nodes, network.edges)
+    }
+
+    /// The network of these nodes and edges (from [`Self::build`] or saved, see `saved`), with its
+    /// lookups: which edges meet at each node, and the edges and nodes near each point.
+    pub fn from_parts(nodes: Vec<(f64, f64)>, edges: Vec<Edge>) -> Self {
+        let mut adjacency: Vec<Vec<(usize, bool)>> = vec![Vec::new(); nodes.len()];
+        let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (id, edge) in edges.iter().enumerate() {
+            adjacency[edge.a].push((id, true));
+            adjacency[edge.b].push((id, false));
+            for &point in &edge.line {
+                let cell_edges = grid.entry(cell(point)).or_default();
+                if cell_edges.last() != Some(&id) {
+                    cell_edges.push(id);
+                }
+            }
         }
-        network
+        let mut node_grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        for (id, &point) in nodes.iter().enumerate() {
+            node_grid.entry(cell(point)).or_default().push(id);
+        }
+        Self {
+            nodes,
+            edges,
+            adjacency,
+            grid,
+            node_grid,
+        }
     }
 
     /// The nearest junction or route end to `point`, if within `max_m` metres (under ~1 km).
@@ -686,6 +702,20 @@ pub mod tests {
         ]);
         assert_eq!(shared.edges.len(), 1);
         assert_eq!(shared.edges[0].routes.len(), 2);
+    }
+
+    #[test]
+    fn lookups_rebuilt_from_parts_match_the_built_ones() {
+        let first = straight(1, (10.3, 44.0), 5, 500.0, 50.0);
+        let mut across = straight(2, (10.298, 44.002), 5, 500.0, 0.0);
+        across.lines[0] = (0..5)
+            .map(|i| (10.298 + 0.001 * f64::from(i), 44.002))
+            .collect();
+        let built = Network::build(&[first, across]);
+        let rebuilt = Network::from_parts(built.nodes.clone(), built.edges.clone());
+        assert_eq!(rebuilt.adjacency, built.adjacency);
+        assert_eq!(rebuilt.grid, built.grid);
+        assert_eq!(rebuilt.node_grid, built.node_grid);
     }
 
     #[test]
