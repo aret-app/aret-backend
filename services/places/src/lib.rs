@@ -14,6 +14,7 @@ pub mod detail;
 pub mod maps;
 pub mod network;
 pub mod plan;
+pub mod saved;
 pub mod schema;
 pub mod terrain;
 pub mod tours;
@@ -91,6 +92,13 @@ impl AppState {
             maps.get(maps::Tileset::Terrain).cloned(),
         ));
         self.maps = Arc::new(maps);
+        self
+    }
+
+    /// With the folder the trail network is saved in ([`saved`]): restarts load it instead of
+    /// building it again.
+    pub fn with_saved_network(mut self, folder: Option<std::path::PathBuf>) -> Self {
+        self.tours = Arc::new(api::TourCache::new(folder));
         self
     }
 

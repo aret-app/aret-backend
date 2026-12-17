@@ -303,7 +303,9 @@ What a hiker wants after searching "Monte Sagro": a few complete outings, not th
   start) and the `gpx` path. No social data (photos, ratings, comments): there is none yet.
 
 The network (about 10,000 junctions for the pilot region) is built **in the background** within
-15 seconds of a new catalogue, in about 10 s; tours then take ~100 ms.
+15 seconds of a new catalogue, in about 10 s; tours then take ~100 ms. It's **saved** once per
+catalogue (`PLACES_DATA_DIR`, Compose: volume `places-data`), so a restart loads it instead of
+reading every route and building it again: for all of Italy that build is places-svc's memory peak.
 
 **Coverage follows OpenStreetMap's route relations** (ADR-0015), which in the pilot region hold almost
 all marked trails: aret-maps' `trail-gaps` measurement found 15,609 km of trail in hiking relations and
@@ -529,6 +531,7 @@ Rules (all tested end to end):
 | `NATS_URL` | — (required by aret-identity) | e.g. `nats://127.0.0.1:4222` |
 | `NATS_URL` (aret-tracks) | — (required) | Same as above: tracks purges on `user.deleted` |
 | `ARET_MAPS_DIR` | — (required by aret-places) | The maps folder (*Maps*); Compose mounts `ARET_MAPS_FOLDER` there |
+| `PLACES_DATA_DIR` | unset (built at every start) | aret-places: folder the trail network is saved in, once per catalogue (Compose: `/data`) |
 | `WEATHER_DATA_DIR` | unset (memory only) | aret-weather: folder for the forecast, radar frames and call record (Compose: `/data`) |
 | `WEATHER_FORECAST_REFRESH_HOURS` | `6` | aret-weather: hours between Open-Meteo fetches, 1–24 |
 | `WEATHER_FORECAST_DAILY_CALLS` | `8000` | aret-weather: hard cap on Open-Meteo calls over any 24 hours (all of Italy needs 7,240) |
