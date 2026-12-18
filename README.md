@@ -51,12 +51,12 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 |---|---|---|
 | PostgreSQL 18 + PostGIS 3.7 | built from [dev/postgres/Dockerfile](dev/postgres/Dockerfile) (official `postgres:18` + PGDG PostGIS; works on ARM) | `127.0.0.1:5432` |
 | Ory Kratos (accounts, ADR-0008) | `aret-kratos:dev`: v26.2.0 rebuilt with updated libraries (`dev/kratos-build`) | public `:4433`, admin `:4434` |
-| NATS JetStream (events, ADR-0009) | `nats:2.15-alpine` | `:4222`, monitoring `:8222` |
-| Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
+| NATS JetStream (events, ADR-0009) | `aret-nats:dev`: `nats:2.15-alpine` + Alpine's security fixes (`dev/nats`) | `:4222`, monitoring `:8222` |
+| Mailpit (catches all emails) | `aret-mailpit:dev`: `axllent/mailpit:v1.35.1` + Alpine's security fixes (`dev/mailpit`) | web UI `:8025` |
 | aret-identity / aret-tracks / aret-places / aret-weather | built from this repo | `:8081` / `:8082` / `:8083` / `:8084` |
 | Gateway (Caddy + rate limits) | built from [dev/gateway/Dockerfile](dev/gateway/Dockerfile) (`caddy:2.11` + `caddy-ratelimit`) | **http://127.0.0.1:8080** |
-| Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `ghcr.io/valhalla/valhalla-scripted:3.9.3` | `:8002` |
-| Beszel (status and load of every container and of the machine; [Monitoring](#monitoring)) | `henrygd/beszel` + `henrygd/beszel-agent` 0.21.2 | **http://127.0.0.1:8090** |
+| Valhalla routing engine (profile `routing`; plan your own route, ADR-0006) | `aret-valhalla:dev`: `ghcr.io/valhalla/valhalla-scripted:3.9.3` + Ubuntu's security fixes (`dev/valhalla`) | `:8002` |
+| Beszel (status and load of every container and of the machine; [Monitoring](#monitoring)) | `aret-beszel:dev` + `aret-beszel-agent:dev`: 0.21.2 rebuilt with the current Go (`dev/beszel-hub`, `dev/beszel-agent`) | **http://127.0.0.1:8090** |
 
 Requirements: Docker with Compose (e.g. `brew install colima docker docker-compose`, then `colima start`).
 
@@ -554,10 +554,11 @@ Static (musl) binary on `gcr.io/distroless/static-debian12:nonroot`: no shell, n
 
 **Production server:** nothing is compiled there. [`compose.prod.yaml`](compose.prod.yaml)
 (`COMPOSE_FILE=compose.yaml:compose.prod.yaml` in its `.env`) runs the images CI publishes on main:
-the four services (CI) and the gateway and Kratos ([gateway-kratos-images.yml](.github/workflows/gateway-kratos-images.yml),
-only when their folders change). Postgres is built on the server (only Debian packages; too big for
-GHCR's free storage). Kratos runs without `--dev`, and the gateway publishes no port: only the tunnel
-reaches it.
+the four services (CI), and the gateway, Kratos and Beszel ([rebuilt-images.yml](.github/workflows/rebuilt-images.yml),
+only when their folders change). Postgres, NATS, Mailpit and Valhalla are built on the server: their
+builds only add Debian/Alpine/Ubuntu packages (Postgres is also too big for GHCR's free storage), and
+aret-infra's `server/refresh-images.sh` rebuilds them weekly with the latest security fixes. Kratos
+runs without `--dev`, and the gateway publishes no port: only the tunnel reaches it.
 
 ## Errors
 Handlers return `aret_common::error::ApiError`, sent as RFC 9457 `application/problem+json`:

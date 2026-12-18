@@ -22,8 +22,9 @@ updates:
       prefix: "chore(ci)"
 
   - package-ecosystem: docker
-    # The services' image and the dev images built from Dockerfiles (gateway, Postgres)
-    directories: ["/", "/dev/gateway", "/dev/postgres", "/dev/kratos-build"]
+    # The services' image and the images built from Dockerfiles in dev/ (their FROM lines)
+    directories: ["/", "/dev/gateway", "/dev/postgres", "/dev/kratos-build", "/dev/nats", "/dev/mailpit",
+                  "/dev/valhalla", "/dev/beszel-hub", "/dev/beszel-agent"]
     schedule:
       interval: weekly
     ignore:
@@ -31,6 +32,9 @@ updates:
       # that upgrade is planned by hand (pg_upgrade or dump and restore), never a weekly merge
       - dependency-name: postgres
         update-types: ["version-update:semver-major"]
+      # The routing graph must be built by the same Valhalla version the server runs
+      # (aret-maps config/italy.env): both are upgraded together by hand (#75)
+      - dependency-name: "*valhalla-scripted"
     commit-message:
       prefix: "chore(docker)"
 

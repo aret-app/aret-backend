@@ -17,5 +17,7 @@ jobs:
   audit:
     uses: aret-app/aret-infra/.github/workflows/security-audit.yml@main
     with:
-      # Built and scanned as they ship (package upgrades, no gosu), not their base images
-      build: dev/gateway dev/postgres dev/kratos-build
+      # Built and scanned as they ship (package upgrades, updated libraries), not their base images
+      build: >-
+        dev/gateway dev/postgres dev/kratos-build dev/nats dev/mailpit dev/valhalla
+        dev/beszel-hub dev/beszel-agent
