@@ -1,5 +1,5 @@
 # When a pull request labelled `publish-images` is merged or closed, delete its pr-<number> images
-# (ci.yml published them). Private packages have only 500 MB of free storage.
+# (ci.yml published them), to keep the registry tidy.
 
 name: Delete pull-request images
 
