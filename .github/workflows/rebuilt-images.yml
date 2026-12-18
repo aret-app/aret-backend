@@ -2,7 +2,7 @@
 # (compose.prod.yaml): the gateway (Caddy + rate limits), and Kratos and Beszel with their vulnerable
 # Go libraries updated. Built only when their folders change: they don't depend on the Rust code,
 # and an unchanged image pulled again would restart them for nothing.
-#   pull requests touching them → test-build (amd64, arm64)
+#   pull requests touching them → test-build (the servers' CPUs)
 #   push to main touching them  → publish ghcr.io/aret-app/aret-{gateway,kratos,beszel,beszel-agent}
 #   by hand (Actions → Run workflow) → publish all
 # shortcut: a change to one folder rebuilds all (cached, so the others' layers don't change); split
@@ -46,3 +46,5 @@ jobs:
       image: ${{ matrix.image }}
       context: ${{ matrix.context }}
       push: ${{ github.event_name != 'pull_request' }}
+      # The servers' CPUs: organization variable, amd64 when unset (aret-infra container-image.yml)
+      architectures: ${{ vars.SERVER_ARCHITECTURES }}
