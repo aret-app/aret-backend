@@ -1,0 +1,35 @@
+# Known vulnerabilities only an upstream release can fix, accepted until then by the daily security
+# audit (aret-infra). Each entry expires: after expired_at the audit reports it again.
+vulnerabilities:
+  # Beszel 0.21.2 (Go x/net and standard library). Fixed on Beszel's main branch, which builds with
+  # the current Go: its next release. Beszel is behind Cloudflare Access.
+  - id: CVE-2026-97044
+    statement: Beszel 0.21.2; fixed in Beszel's next release
+    expired_at: 2027-01-18
+  - id: CVE-2026-97047
+    statement: Beszel 0.21.2; fixed in Beszel's next release
+    expired_at: 2027-01-18
+  - id: CVE-2026-97048
+    statement: Beszel 0.21.2; fixed in Beszel's next release
+    expired_at: 2027-01-18
+  - id: CVE-2026-97049
+    statement: Beszel 0.21.2; fixed in Beszel's next release
+    expired_at: 2027-01-18
+  - id: CVE-2026-97050
+    statement: Beszel 0.21.2; fixed in Beszel's next release
+    expired_at: 2027-01-18
+  - id: CVE-2026-97053
+    statement: Beszel 0.21.2; fixed in Beszel's next release
+    expired_at: 2027-01-18
+  # Valhalla 3.9.3 (Ubuntu's glibc and login): its image installs packages without Ubuntu's updates.
+  # Internal only: nothing outside the server reaches it.
+  - id: CVE-2026-136270
+    statement: Valhalla 3.9.3 image's Ubuntu packages; next Valhalla image
+    expired_at: 2027-01-18
+  - id: CVE-2026-150246
+    statement: Valhalla 3.9.3 image's Ubuntu packages; next Valhalla image
+    expired_at: 2027-01-18
+  # BusyBox in Mailpit's and NATS's Alpine base, fixed in Alpine on 2026-12-16: their next images.
+  - id: CVE-2026-124747
+    statement: BusyBox in Mailpit v1.35.1 and NATS 2.15; their next images
+    expired_at: 2027-01-18

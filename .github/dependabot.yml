@@ -23,7 +23,7 @@ updates:
 
   - package-ecosystem: docker
     # The services' image and the dev images built from Dockerfiles (gateway, Postgres)
-    directories: ["/", "/dev/gateway", "/dev/postgres"]
+    directories: ["/", "/dev/gateway", "/dev/postgres", "/dev/kratos-build"]
     schedule:
       interval: weekly
     ignore:
