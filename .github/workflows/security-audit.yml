@@ -1,0 +1,18 @@
+# Daily check of what main ships against vulnerability databases; findings go to one GitHub issue
+# labelled `security` (shared workflow: aret-app/aret-infra, .github/workflows/security-audit.yml).
+# Run it by hand after a fix: Actions → Security audit → Run workflow.
+
+name: Security audit
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    uses: aret-app/aret-infra/.github/workflows/security-audit.yml@main
