@@ -85,14 +85,14 @@ services:
       retries: 20
 
   mailpit:   # catches every email the stack sends; nothing leaves your computer
-    image: axllent/mailpit:v1.34
+    image: axllent/mailpit:v1.35.1
     restart: unless-stopped
     ports:
       - "127.0.0.1:8025:8025"   # web UI (SMTP 1025 stays inside the stack)
 
   # ---------------------------------------------------------------- identity (ADR-0008)
   kratos-migrate:   # one-shot: creates/updates Kratos's tables, then exits
-    image: oryd/kratos:v26.2.0
+    image: oryd/kratos:v26.2.0-distroless   # no Alpine underneath: fewer known vulnerabilities
     command: ["migrate", "sql", "-e", "--yes"]
     environment:
       DSN: postgres://kratos:${KRATOS_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
@@ -102,7 +102,7 @@ services:
     restart: "no"
 
   kratos:
-    image: oryd/kratos:v26.2.0
+    image: oryd/kratos:v26.2.0-distroless
     command: ["serve", "--config", "/etc/config/kratos/kratos.yml", "--dev", "--watch-courier"]
     environment:
       DSN: postgres://kratos:${KRATOS_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
@@ -366,7 +366,7 @@ services:
   # Access). It shares the `edge` network with the gateway and Beszel only: it can't reach the
   # databases, Kratos's admin API or NATS. Off unless the profile is on (COMPOSE_PROFILES=tunnel).
   cloudflared:
-    image: cloudflare/cloudflared:2026.11.2
+    image: cloudflare/cloudflared:2026.12.2
     profiles: ["tunnel"]
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
