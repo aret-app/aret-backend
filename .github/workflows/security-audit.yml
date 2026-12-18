@@ -18,4 +18,4 @@ jobs:
     uses: aret-app/aret-infra/.github/workflows/security-audit.yml@main
     with:
       # Built and scanned as they ship (package upgrades, no gosu), not their base images
-      build: dev/gateway dev/postgres
+      build: dev/gateway dev/postgres dev/kratos-build

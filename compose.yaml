@@ -92,7 +92,10 @@ services:
 
   # ---------------------------------------------------------------- identity (ADR-0008)
   kratos-migrate:   # one-shot: creates/updates Kratos's tables, then exits
-    image: oryd/kratos:v26.2.0-distroless   # no Alpine underneath: fewer known vulnerabilities
+    # Ory's Kratos rebuilt with its vulnerable libraries updated (dev/kratos-build/Dockerfile)
+    build: dev/kratos-build
+    image: aret-kratos:dev
+    pull_policy: build
     command: ["migrate", "sql", "-e", "--yes"]
     environment:
       DSN: postgres://kratos:${KRATOS_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable
@@ -102,7 +105,8 @@ services:
     restart: "no"
 
   kratos:
-    image: oryd/kratos:v26.2.0-distroless
+    image: aret-kratos:dev
+    pull_policy: never   # built by kratos-migrate
     command: ["serve", "--config", "/etc/config/kratos/kratos.yml", "--dev", "--watch-courier"]
     environment:
       DSN: postgres://kratos:${KRATOS_DB_PASSWORD}@postgres:5432/kratos?sslmode=disable

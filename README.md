@@ -50,7 +50,7 @@ Everything the services need, on your computer, with one command ([compose.yaml]
 | Service | Image | Address (this computer only) |
 |---|---|---|
 | PostgreSQL 18 + PostGIS 3.7 | built from [dev/postgres/Dockerfile](dev/postgres/Dockerfile) (official `postgres:18` + PGDG PostGIS; works on ARM) | `127.0.0.1:5432` |
-| Ory Kratos (accounts, ADR-0008) | `oryd/kratos:v26.2.0` | public `:4433`, admin `:4434` |
+| Ory Kratos (accounts, ADR-0008) | `aret-kratos:dev`: v26.2.0 rebuilt with updated libraries (`dev/kratos-build`) | public `:4433`, admin `:4434` |
 | NATS JetStream (events, ADR-0009) | `nats:2.15-alpine` | `:4222`, monitoring `:8222` |
 | Mailpit (catches all emails) | `axllent/mailpit:v1.33` | web UI `:8025` |
 | aret-identity / aret-tracks / aret-places / aret-weather | built from this repo | `:8081` / `:8082` / `:8083` / `:8084` |
