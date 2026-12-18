@@ -552,6 +552,13 @@ docker run --rm -p 8082:8080 aret-tracks
 ```
 Static (musl) binary on `gcr.io/distroless/static-debian12:nonroot`: no shell, non-root, a few MB.
 
+**Production server:** nothing is compiled there. [`compose.prod.yaml`](compose.prod.yaml)
+(`COMPOSE_FILE=compose.yaml:compose.prod.yaml` in its `.env`) runs the images CI publishes on main:
+the four services (CI) and the gateway and Kratos ([gateway-kratos-images.yml](.github/workflows/gateway-kratos-images.yml),
+only when their folders change). Postgres is built on the server (only Debian packages; too big for
+GHCR's free storage). Kratos runs without `--dev`, and the gateway publishes no port: only the tunnel
+reaches it.
+
 ## Errors
 Handlers return `aret_common::error::ApiError`, sent as RFC 9457 `application/problem+json`:
 ```json

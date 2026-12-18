@@ -1,0 +1,44 @@
+# The production server: compose.yaml plus these changes. On the server, in .env:
+#   COMPOSE_FILE=compose.yaml:compose.prod.yaml
+# so plain `docker compose …` commands use it.
+#
+# - Nothing is compiled on the server: our services, the gateway and Kratos come from ghcr.io
+#   (built by CI on main), updated with aret-infra's server/update-images.sh, which downloads only
+#   what changed (private packages: 1 GB of downloads a month).
+# - Postgres is the exception, built on the server: its image (~1 GB) doesn't fit GHCR's 500 MB of
+#   free storage, and its build only installs Debian packages (1–2 min). It's built once, then
+#   again only by hand (monthly, for Debian's security fixes):
+#     sudo docker compose build --pull --no-cache postgres && sudo docker compose up -d postgres
+# - Kratos without --dev: secure cookies and its production checks.
+# - The gateway publishes no port: only cloudflared (the `edge` network) reaches it.
+
+x-published: &published
+  build: !reset null
+  pull_policy: missing
+
+services:
+  postgres:
+    pull_policy: missing   # built when missing, never rebuilt by `up`
+  kratos-migrate:
+    <<: *published
+    image: ghcr.io/aret-app/aret-kratos:latest
+  kratos:
+    <<: *published
+    image: ghcr.io/aret-app/aret-kratos:latest
+    command: ["serve", "--config", "/etc/config/kratos/kratos.yml", "--watch-courier"]
+  identity:
+    <<: *published
+    image: ghcr.io/aret-app/aret-identity:latest
+  tracks:
+    <<: *published
+    image: ghcr.io/aret-app/aret-tracks:latest
+  places:
+    <<: *published
+    image: ghcr.io/aret-app/aret-places:latest
+  weather:
+    <<: *published
+    image: ghcr.io/aret-app/aret-weather:latest
+  gateway:
+    <<: *published
+    image: ghcr.io/aret-app/aret-gateway:latest
+    ports: !reset []
