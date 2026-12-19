@@ -1,0 +1,16 @@
+# This repository's GitHub Actions setup checked with zizmor (aret-infra actions-security.yml)
+name: Actions security
+
+on:
+  pull_request:
+    paths: [".github/**", "zizmor.yml"]
+  push:
+    branches: [main]
+    paths: [".github/**", "zizmor.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  zizmor:
+    uses: aret-app/aret-infra/.github/workflows/actions-security.yml@main

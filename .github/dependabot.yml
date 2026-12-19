@@ -7,6 +7,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # New versions wait a week: malicious releases are usually caught by then (security
+    # updates don't wait)
+    cooldown:
+      default-days: 7
     groups:
       rust-dependencies:
         patterns: ["*"]
@@ -18,6 +22,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # New versions wait a week: malicious releases are usually caught by then (security
+    # updates don't wait)
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(ci)"
 
@@ -27,6 +35,10 @@ updates:
                   "/dev/valhalla", "/dev/beszel-hub", "/dev/beszel-agent"]
     schedule:
       interval: weekly
+    # New versions wait a week: malicious releases are usually caught by then (security
+    # updates don't wait)
+    cooldown:
+      default-days: 7
     ignore:
       # A new major Postgres can't read the old one's data folder (and PostGIS must exist for it):
       # that upgrade is planned by hand (pg_upgrade or dump and restore), never a weekly merge
@@ -43,6 +55,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # New versions wait a week: malicious releases are usually caught by then (security
+    # updates don't wait)
+    cooldown:
+      default-days: 7
     ignore:
       # The routing graph must be built by the same Valhalla version the server runs
       # (aret-maps config/italy.env): both are upgraded together by hand (#75)
