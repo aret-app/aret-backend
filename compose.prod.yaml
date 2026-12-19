@@ -17,7 +17,8 @@ x-published: &published
   pull_policy: missing
 
 x-built-here: &built-here
-  pull_policy: missing   # built when missing, never rebuilt by `up`
+  # Built when missing, never rebuilt by `up`, never looked for in a registry (they're in none)
+  pull_policy: never
 
 services:
   postgres: *built-here
