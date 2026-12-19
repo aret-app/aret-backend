@@ -65,7 +65,9 @@ services:
     restart: "no"
 
   nats:   # event bus, ADR-0009
-    image: nats:2.15-alpine
+    build: dev/nats   # NATS + Alpine's security fixes (dev/nats/Dockerfile)
+    image: aret-nats:dev
+    pull_policy: build
     restart: unless-stopped
     # JetStream, and one user per service allowed only its own events (dev/nats/nats.conf)
     command: ["-c", "/etc/nats/nats.conf"]
@@ -85,7 +87,9 @@ services:
       retries: 20
 
   mailpit:   # catches every email the stack sends; nothing leaves your computer
-    image: axllent/mailpit:v1.35.1
+    build: dev/mailpit   # Mailpit + Alpine's security fixes (dev/mailpit/Dockerfile)
+    image: aret-mailpit:dev
+    pull_policy: build
     restart: unless-stopped
     ports:
       - "127.0.0.1:8025:8025"   # web UI (SMTP 1025 stays inside the stack)
@@ -275,7 +279,10 @@ services:
     restart: unless-stopped
 
   routing:   # Valhalla (ADR-0006): routes over every path, track and road, for "plan your own route"
-    image: ghcr.io/valhalla/valhalla-scripted:3.9.3   # MIT; amd64 + arm64
+    # Valhalla 3.9.3 (MIT; amd64 + arm64) + Ubuntu's security fixes (dev/valhalla/Dockerfile)
+    build: dev/valhalla
+    image: aret-valhalla:dev
+    pull_policy: build
     profiles: ["routing"]   # needs the graph in the maps folder (README, "Maps")
     volumes:
       # The routing graph of all of Italy from aret-maps' release (valhalla_tiles.tar, admins.sqlite);
@@ -313,7 +320,10 @@ services:
   # history; the agent finds the containers by itself, nothing to set up per service. Dashboard
   # only: never expose it (the agent reads Docker's socket). First start: README, "Monitoring".
   beszel:   # http://127.0.0.1:8090; through the tunnel only behind Cloudflare Access (README)
-    image: henrygd/beszel:0.21.2
+    # Beszel 0.21.2 rebuilt with the current Go (dev/beszel-hub/Dockerfile)
+    build: dev/beszel-hub
+    image: aret-beszel:dev
+    pull_policy: build
     environment:
       APP_URL: ${BESZEL_URL:-http://127.0.0.1:8090}
     volumes:
@@ -325,7 +335,9 @@ services:
     restart: unless-stopped
 
   beszel-agent:
-    image: henrygd/beszel-agent:0.21.2
+    build: dev/beszel-agent   # rebuilt like the hub (dev/beszel-agent/Dockerfile)
+    image: aret-beszel-agent:dev
+    pull_policy: build
     network_mode: host   # sees the machine's own network and load, not just a container's
     environment:
       LISTEN: /beszel_socket/beszel.sock

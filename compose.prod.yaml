@@ -2,13 +2,13 @@
 #   COMPOSE_FILE=compose.yaml:compose.prod.yaml
 # so plain `docker compose …` commands use it.
 #
-# - Nothing is compiled on the server: our services, the gateway and Kratos come from ghcr.io
-#   (built by CI on main), updated with aret-infra's server/update-images.sh, which downloads only
-#   what changed (private packages: 1 GB of downloads a month).
-# - Postgres is the exception, built on the server: its image (~1 GB) doesn't fit GHCR's 500 MB of
-#   free storage, and its build only installs Debian packages (1–2 min). It's built once, then
-#   again only by hand (monthly, for Debian's security fixes):
-#     sudo docker compose build --pull --no-cache postgres && sudo docker compose up -d postgres
+# - Nothing is compiled on the server: our services, the gateway, Kratos and Beszel come from
+#   ghcr.io (built by CI on main), updated with aret-infra's server/update-images.sh, which downloads
+#   only what changed (private packages: 1 GB of downloads a month).
+# - Postgres, NATS, Mailpit and Valhalla are built on the server: their builds only add the
+#   distribution's security fixes (Postgres also PostGIS; at ~1 GB it doesn't fit GHCR's 500 MB of
+#   free storage). Built when missing, never by `up`; aret-infra's server/refresh-images.sh
+#   rebuilds them weekly and restarts those whose packages changed.
 # - Kratos without --dev: secure cookies and its production checks.
 # - The gateway publishes no port: only cloudflared (the `edge` network) reaches it.
 
@@ -16,9 +16,14 @@ x-published: &published
   build: !reset null
   pull_policy: missing
 
+x-built-here: &built-here
+  pull_policy: missing   # built when missing, never rebuilt by `up`
+
 services:
-  postgres:
-    pull_policy: missing   # built when missing, never rebuilt by `up`
+  postgres: *built-here
+  nats: *built-here
+  mailpit: *built-here
+  routing: *built-here
   kratos-migrate:
     <<: *published
     image: ghcr.io/aret-app/aret-kratos:latest
@@ -42,3 +47,9 @@ services:
     <<: *published
     image: ghcr.io/aret-app/aret-gateway:latest
     ports: !reset []
+  beszel:
+    <<: *published
+    image: ghcr.io/aret-app/aret-beszel:latest
+  beszel-agent:
+    <<: *published
+    image: ghcr.io/aret-app/aret-beszel-agent:latest

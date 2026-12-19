@@ -1,0 +1,50 @@
+# Images of third-party software we rebuild, for the production server, which compiles nothing
+# (compose.prod.yaml): the gateway (Caddy + rate limits), and Kratos and Beszel with their vulnerable
+# Go libraries updated. Built only when their folders change: they don't depend on the Rust code,
+# and an unchanged image pulled again would restart them for nothing.
+#   pull requests touching them → test-build (the servers' CPUs)
+#   push to main touching them  → publish ghcr.io/aret-app/aret-{gateway,kratos,beszel,beszel-agent}
+#   by hand (Actions → Run workflow) → publish all
+# shortcut: a change to one folder rebuilds all (cached, so the others' layers don't change); split
+# per image if that ever restarts them too often.
+
+name: Rebuilt images
+
+on:
+  pull_request:
+    paths: &paths
+      - "dev/gateway/**"
+      - "dev/kratos-build/**"
+      - "dev/beszel-hub/**"
+      - "dev/beszel-agent/**"
+      - ".github/workflows/rebuilt-images.yml"
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write   # the image workflow pushes to GHCR on main
+
+jobs:
+  images:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: aret-gateway
+            context: dev/gateway
+          - image: aret-kratos
+            context: dev/kratos-build
+          - image: aret-beszel
+            context: dev/beszel-hub
+          - image: aret-beszel-agent
+            context: dev/beszel-agent
+    uses: aret-app/aret-infra/.github/workflows/container-image.yml@main
+    with:
+      image: ${{ matrix.image }}
+      context: ${{ matrix.context }}
+      push: ${{ github.event_name != 'pull_request' }}
+      # The servers' CPUs: organization variable, amd64 when unset (aret-infra container-image.yml)
+      architectures: ${{ vars.SERVER_ARCHITECTURES }}
