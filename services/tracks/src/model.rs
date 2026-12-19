@@ -13,6 +13,16 @@ pub const MAX_POINTS: usize = 100_000;
 pub const MAX_TITLE_CHARS: usize = 200;
 /// Accepted elevation range in metres (Dead Sea shore to above Everest).
 const ELEVATION_RANGE_M: std::ops::RangeInclusive<f64> = -500.0..=9_000.0;
+/// Most points in one batch of `POST /v1/tracks/{id}/points`.
+pub const MAX_BATCH_POINTS: usize = 5_000;
+/// Most breaks in one batch of `POST /v1/tracks/{id}/points`.
+pub const MAX_BATCH_BREAKS: usize = 1_000;
+/// Longest route reference, in characters.
+pub const MAX_ROUTE_REF_CHARS: usize = 200;
+/// Accepted ground speed in m/s: anything a phone can record, even from an aircraft.
+const SPEED_RANGE_M_S: std::ops::RangeInclusive<f64> = 0.0..=500.0;
+/// How far a phone's clock may run ahead of the server's.
+const MAX_CLOCK_SKEW: time::Duration = time::Duration::days(1);
 
 /// One recorded GPS point.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -70,10 +80,7 @@ impl TryFrom<NewTrack> for ValidTrack {
         if track.id.is_nil() {
             return Err(ApiError::bad_request("id must not be the nil UUID"));
         }
-        let title = track.title.trim().to_owned();
-        if title.chars().count() > MAX_TITLE_CHARS {
-            return Err(ApiError::bad_request("title is longer than 200 characters"));
-        }
+        let title = valid_title(&track.title)?;
         if !(MIN_POINTS..=MAX_POINTS).contains(&track.points.len()) {
             return Err(ApiError::bad_request(
                 "a track needs between 2 and 100000 points",
@@ -113,6 +120,226 @@ fn validate_point(index: usize, point: &TrackPoint) -> Result<(), ApiError> {
     }
 }
 
+/// The title trimmed, or an error if it is too long.
+fn valid_title(title: &str) -> Result<String, ApiError> {
+    let title = title.trim();
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(ApiError::bad_request("title is longer than 200 characters"));
+    }
+    Ok(title.to_owned())
+}
+
+/// One point of a live track, as uploaded and as returned: elevation and speed may be unknown.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema,
+)]
+pub struct RecordedPoint {
+    /// When the point was recorded (RFC 3339); unique within a track.
+    #[serde(with = "time::serde::rfc3339")]
+    pub time: OffsetDateTime,
+    /// Latitude in degrees (WGS 84).
+    pub lat: f64,
+    /// Longitude in degrees (WGS 84).
+    pub lon: f64,
+    /// Elevation in metres, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ele: Option<f64>,
+    /// Ground speed in m/s, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+}
+
+impl From<TrackPoint> for RecordedPoint {
+    fn from(point: TrackPoint) -> Self {
+        Self {
+            time: point.time,
+            lat: point.lat,
+            lon: point.lon,
+            ele: Some(point.ele),
+            speed: None,
+        }
+    }
+}
+
+/// A pause of the hike (a rest, a night in a tent).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema,
+)]
+pub struct TrackBreak {
+    /// When the break started (RFC 3339); identifies the break within its track.
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    /// When the hike resumed; null while the break is ongoing.
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub ended_at: Option<OffsetDateTime>,
+    /// Latitude of the break in degrees (WGS 84).
+    pub lat: f64,
+    /// Longitude of the break in degrees (WGS 84).
+    pub lon: f64,
+}
+
+/// What a hike follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteKind {
+    /// A tour (`ref` is the tour id).
+    Tour,
+    /// A waymarked route (`ref` is the OSM relation id).
+    Route,
+    /// A plan drawn in the app (`ref` may be empty).
+    Plan,
+}
+
+impl RouteKind {
+    /// The name stored in `tracks.route_kind`, as in JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tour => "tour",
+            Self::Route => "route",
+            Self::Plan => "plan",
+        }
+    }
+}
+
+/// The tour, route or plan a hike follows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct RouteRef {
+    /// Kind of route.
+    pub kind: RouteKind,
+    /// Tour id, OSM relation id, or empty for a plan.
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
+/// Body of `POST /v1/tracks/{id}/points`: a batch of a live recording.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct PointBatch {
+    /// Name of the hike; used only when this batch creates the track.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// What the hike follows; used only when this batch creates the track.
+    #[serde(default)]
+    pub route: Option<RouteRef>,
+    /// New points in any order (at most 5,000); points already stored (same time) are ignored.
+    #[serde(default)]
+    pub points: Vec<RecordedPoint>,
+    /// New or updated breaks, keyed by `started_at` (at most 1,000).
+    #[serde(default)]
+    pub breaks: Vec<TrackBreak>,
+}
+
+/// A [`PointBatch`] that passed validation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidBatch {
+    /// Trimmed title, possibly empty.
+    pub title: String,
+    /// Route, its reference trimmed.
+    pub route: Option<RouteRef>,
+    /// Valid points, not in the future.
+    pub points: Vec<RecordedPoint>,
+    /// Valid breaks, each `started_at` once.
+    pub breaks: Vec<TrackBreak>,
+}
+
+impl ValidBatch {
+    /// Validates `batch` received at `now` (the server clock).
+    pub fn try_new(batch: PointBatch, now: OffsetDateTime) -> Result<Self, ApiError> {
+        let title = valid_title(batch.title.as_deref().unwrap_or_default())?;
+        let route: Option<RouteRef> = match batch.route {
+            Some(route) => {
+                let reference = route.reference.trim();
+                if reference.chars().count() > MAX_ROUTE_REF_CHARS {
+                    return Err(ApiError::bad_request(
+                        "route ref is longer than 200 characters",
+                    ));
+                }
+                Some(RouteRef {
+                    kind: route.kind,
+                    reference: reference.to_owned(),
+                })
+            }
+            None => None,
+        };
+        if batch.points.len() > MAX_BATCH_POINTS {
+            return Err(ApiError::bad_request(
+                "a batch can have at most 5000 points",
+            ));
+        }
+        if batch.breaks.len() > MAX_BATCH_BREAKS {
+            return Err(ApiError::bad_request(
+                "a batch can have at most 1000 breaks",
+            ));
+        }
+        let latest = now + MAX_CLOCK_SKEW;
+        for (index, point) in batch.points.iter().enumerate() {
+            let valid = valid_position(point.lat, point.lon)
+                && point.ele.is_none_or(|ele| ELEVATION_RANGE_M.contains(&ele))
+                && point
+                    .speed
+                    .is_none_or(|speed| SPEED_RANGE_M_S.contains(&speed));
+            if !valid {
+                return Err(ApiError::bad_request(&format!(
+                    "point {index} has an invalid latitude, longitude, elevation or speed"
+                )));
+            }
+            if point.time > latest {
+                return Err(ApiError::bad_request(&format!(
+                    "point {index} is in the future"
+                )));
+            }
+        }
+        for (index, pause) in batch.breaks.iter().enumerate() {
+            let valid = valid_position(pause.lat, pause.lon)
+                && pause.started_at <= latest
+                && pause
+                    .ended_at
+                    .is_none_or(|ended_at| pause.started_at <= ended_at && ended_at <= latest);
+            if !valid {
+                return Err(ApiError::bad_request(&format!(
+                    "break {index} has an invalid position or times"
+                )));
+            }
+            // Two updates of one break in a single statement would be ambiguous
+            if batch.breaks[..index]
+                .iter()
+                .any(|earlier| earlier.started_at == pause.started_at)
+            {
+                return Err(ApiError::bad_request(&format!(
+                    "break {index} has the same started_at as an earlier one"
+                )));
+            }
+        }
+        Ok(Self {
+            title,
+            route,
+            points: batch.points,
+            breaks: batch.breaks,
+        })
+    }
+}
+
+/// Whether `lat`/`lon` are valid WGS 84 degrees (NaN is not).
+fn valid_position(lat: f64, lon: f64) -> bool {
+    (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)
+}
+
+/// Body of `PATCH /v1/tracks/{id}`.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+pub struct TrackUpdate {
+    /// Whether the hiker finished the hike; false keeps it resumable.
+    pub completed: bool,
+    /// New title; unchanged when absent.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+impl TrackUpdate {
+    /// The new title, trimmed and validated, if one was sent.
+    pub fn valid_title(&self) -> Result<Option<String>, ApiError> {
+        self.title.as_deref().map(valid_title).transpose()
+    }
+}
+
 /// A track without its points, as listed in `GET /v1/tracks`.
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, utoipa::ToSchema)]
 pub struct TrackSummary {
@@ -134,6 +361,13 @@ pub struct TrackSummary {
     pub descent_m: f64,
     /// Number of recorded points.
     pub point_count: i32,
+    /// Whether the hike is finished; false for a live track that can still be resumed.
+    pub completed: bool,
+    /// What the hike follows, if the app said so.
+    #[sqlx(json(nullable))]
+    pub route: Option<RouteRef>,
+    /// Number of breaks.
+    pub break_count: i32,
 }
 
 /// A track with all its points, from `GET /v1/tracks/{id}`.
@@ -143,7 +377,9 @@ pub struct TrackDetail {
     #[serde(flatten)]
     pub summary: TrackSummary,
     /// Every recorded point, in time order.
-    pub points: Vec<TrackPoint>,
+    pub points: Vec<RecordedPoint>,
+    /// Breaks, in time order.
+    pub breaks: Vec<TrackBreak>,
 }
 
 /// Position in the "newest first" list: the last track of a page. Opaque to clients.

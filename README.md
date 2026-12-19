@@ -200,15 +200,21 @@ Every route needs a session JWT (see *Login check*). JSON, errors as problem+jso
 | Route | What it does |
 |---|---|
 | `POST /v1/tracks` | Save a track: `{ id, title?, points: [{ lat, lon, ele, time }] }`. The **client generates `id`** (UUID v7): retrying the same upload returns **200** with the stored track instead of a duplicate; another user's id → 409. New → **201**. |
-| `GET /v1/tracks?limit=&cursor=` | My tracks, newest first (20 per page, max 100); `next_cursor` until the last page |
-| `GET /v1/tracks/{id}` | One track with all points; other users' tracks → 404 |
+| `POST /v1/tracks/{id}/points` | **Live recording:** append a batch `{ title?, route?: { kind: tour\|route\|plan, ref }, points: [{ time, lat, lon, ele?, speed? }], breaks: [{ started_at, ended_at?, lat, lon }] }` (≤ 5,000 points). The first batch with points creates the track (`completed: false`; title and route count only then). Idempotent: a point whose `time` is stored is ignored, a break is updated by `started_at` (a later batch closes an ongoing one; a stale retry never reopens it). Any order. Answers **200** with the summary; 409 if the track is completed; 404 for another user's id. |
+| `PATCH /v1/tracks/{id}` | `{ completed, title? }`: finish a hike, or `completed: false` to resume it |
+| `GET /v1/tracks?limit=&cursor=&completed=` | My tracks, newest first (20 per page, max 100); `next_cursor` until the last page; `completed=false` → the resumable ones |
+| `GET /v1/tracks/{id}` | One track with all points (time order) and breaks; other users' tracks → 404 |
 | `POST /v1/tracks/gpx?id=&title=` | Import a **GPX** file (body, `application/gpx+xml`): first `<trk>`, all segments joined; same rules and answers as `POST /v1/tracks`. Missing elevations are interpolated; points without time are rejected (a planned route, not a recording). |
 | `GET /v1/tracks/{id}/gpx` | Export as **GPX 1.1** download (`aret-<date>-<id>.gpx`) |
 
-The server computes **distance** (PostGIS, on the WGS 84 ellipsoid) and **ascent/descent** (changes under
-3 m are noise). Points are stored as one PostGIS `LineStringZM` (lon, lat, elevation, time as M) in table
-`tracks` ([migration](services/tracks/migrations/0001_tracks.sql)); migrations run at startup.
-Limits: 2–100,000 points, time never going backwards, title ≤ 200 characters, body ≤ 16 MB.
+Summaries carry `completed`, `route` (or null) and `break_count`; whole uploads and GPX imports are
+completed, without route. The server recomputes **distance** (PostGIS, on the WGS 84 ellipsoid) and
+**ascent/descent** (changes under 3 m are noise; points without elevation are skipped) from all stored
+points after every write. Points live in table `track_points` (one row per time), breaks in `track_breaks`;
+`tracks` keeps the summary and a `LineStringZM` for spatial queries
+([migrations](services/tracks/migrations/)); migrations run at startup.
+Limits: 1–100,000 points per track (2 for a whole upload, time never going backwards), title ≤ 200
+characters, body ≤ 16 MB.
 
 **Tests against a real database:** `cargo test` creates a throwaway database per test on the local stack's
 Postgres (password from your `.env`) and drops it afterwards. Without the stack running they print

@@ -2,8 +2,12 @@
 //!
 //! JSON API, every route requires a Kratos session JWT (`aret-auth`):
 //! - `POST /v1/tracks`: save a track; idempotent on its client-generated id
-//! - `GET /v1/tracks`: the user's tracks, newest first, with cursor pagination
-//! - `GET /v1/tracks/{id}`: one track with all its points
+//! - `POST /v1/tracks/{id}/points`: append a batch of a live recording (points and breaks);
+//!   creates the track on its first batch; idempotent
+//! - `PATCH /v1/tracks/{id}`: mark a track completed, or resumable again
+//! - `GET /v1/tracks`: the user's tracks, newest first, with cursor pagination; `completed=false`
+//!   lists the resumable ones
+//! - `GET /v1/tracks/{id}`: one track with all its points and breaks
 //! - `POST /v1/tracks/gpx?id=`: import a GPX file (same rules as `POST /v1/tracks`)
 //! - `GET /v1/tracks/{id}/gpx`: export a track as GPX 1.1
 //!
@@ -58,7 +62,8 @@ impl FromRef<AppState> for Arc<JwtVerifier> {
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(title = "aret-tracks", description = "Recorded tracks. Every call needs a Kratos session JWT."),
-    paths(routes::create_track, routes::import_gpx, routes::list_tracks, routes::get_track, routes::export_gpx),
+    paths(routes::create_track, routes::import_gpx, routes::list_tracks, routes::get_track, routes::export_gpx,
+        routes::append_points, routes::update_track),
     components(schemas(aret_common::error::ProblemDetails)),
     modifiers(&BearerAuth),
 )]
@@ -72,7 +77,11 @@ pub fn router(state: AppState) -> Router {
             get(routes::list_tracks).post(routes::create_track),
         )
         .route("/v1/tracks/gpx", post(routes::import_gpx))
-        .route("/v1/tracks/{id}", get(routes::get_track))
+        .route(
+            "/v1/tracks/{id}",
+            get(routes::get_track).patch(routes::update_track),
+        )
+        .route("/v1/tracks/{id}/points", post(routes::append_points))
         .route("/v1/tracks/{id}/gpx", get(routes::export_gpx))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)

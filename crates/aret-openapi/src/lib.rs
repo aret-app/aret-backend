@@ -71,6 +71,7 @@ mod tests {
             "/api/tracks/v1/tracks",
             "/api/tracks/v1/tracks/{id}",
             "/api/tracks/v1/tracks/{id}/gpx",
+            "/api/tracks/v1/tracks/{id}/points",
             "/api/tracks/v1/tracks/gpx",
             "/api/places/v1/places",
             "/api/places/v1/routes",
