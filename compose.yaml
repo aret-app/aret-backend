@@ -110,6 +110,8 @@ services:
 
   kratos:
     image: aret-kratos:dev
+    # No Docker health check: its distroless image has no client for its /health/ready; identity
+    # and the gateway's errors show when Kratos is down
     pull_policy: never   # built by kratos-migrate
     command: ["serve", "--config", "/etc/config/kratos/kratos.yml", "--dev", "--watch-courier"]
     environment:
@@ -155,6 +157,13 @@ services:
         SERVICE: aret-identity
         PROFILE: docker-dev   # quick local builds (Cargo.toml); CI builds `release`
     image: aret-identity:dev
+    # The binary asks its own /health (distroless: no shell or curl); Beszel shows the result
+    healthcheck: &service-health
+      test: ["CMD", "/service", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5m   # places builds the trail network before it answers
     pull_policy: build   # built from this repo, never downloaded
     environment:
       RUST_LOG: info
@@ -187,6 +196,7 @@ services:
         SERVICE: aret-tracks
         PROFILE: docker-dev   # quick local builds (Cargo.toml); CI builds `release`
     image: aret-tracks:dev
+    healthcheck: *service-health
     pull_policy: build   # built from this repo, never downloaded
     environment:
       RUST_LOG: info
@@ -215,6 +225,7 @@ services:
         SERVICE: aret-places
         PROFILE: docker-dev   # quick local builds (Cargo.toml); CI builds `release`
     image: aret-places:dev
+    healthcheck: *service-health
     pull_policy: build   # built from this repo, never downloaded
     environment:
       RUST_LOG: info
@@ -250,6 +261,7 @@ services:
         SERVICE: aret-weather
         PROFILE: docker-dev
     image: aret-weather:dev
+    healthcheck: *service-health
     pull_policy: build
     environment:
       RUST_LOG: info
@@ -323,6 +335,11 @@ services:
     # Beszel 0.21.2 rebuilt with the current Go (dev/beszel-hub/Dockerfile)
     build: dev/beszel-hub
     image: aret-beszel:dev
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
     pull_policy: build
     environment:
       APP_URL: ${BESZEL_URL:-http://127.0.0.1:8090}
@@ -337,6 +354,11 @@ services:
   beszel-agent:
     build: dev/beszel-agent   # rebuilt like the hub (dev/beszel-agent/Dockerfile)
     image: aret-beszel-agent:dev
+    healthcheck:
+      test: ["CMD", "/agent", "health"]   # a file the running agent keeps fresh
+      interval: 60s
+      timeout: 5s
+      retries: 3
     pull_policy: build
     network_mode: host   # sees the machine's own network and load, not just a container's
     environment:
@@ -356,6 +378,11 @@ services:
     build:
       context: dev/gateway   # Caddy + the rate-limit module (dev/gateway/Dockerfile)
     image: aret-gateway:dev
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     pull_policy: build
     volumes:
       - ./dev/gateway/Caddyfile:/etc/caddy/Caddyfile:ro

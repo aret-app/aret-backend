@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "time"] }   # the health check (server.rs)
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

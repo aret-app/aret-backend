@@ -33,6 +33,8 @@ fn from_env<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("weather", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
+    // `<binary> health`: Docker's health check (compose.yaml), then exit
+    server::exit_if_health_check(&config).await;
     let region: Region = from_env(region::REGION_ENV, Region::default())?;
     // Kratos's public keys check the session JWT on every call (ARET_JWKS_PATH, ARET_JWT_ISSUER)
     let verifier = std::sync::Arc::new(aret_auth::JwtVerifier::try_from_env()?);
