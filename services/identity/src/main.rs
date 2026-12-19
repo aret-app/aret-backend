@@ -26,6 +26,8 @@ const CATCH_UP_INTERVAL: Duration = Duration::from_secs(5 * 60);
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("identity", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
+    // `<binary> health`: Docker's health check (compose.yaml), then exit
+    server::exit_if_health_check(&config).await;
     let webhook_secret = WebhookSecret::try_from_env()?;
     let verifier = Arc::new(JwtVerifier::try_from_env()?);
     let database_url: String = required_env(db::DATABASE_URL_ENV)?;

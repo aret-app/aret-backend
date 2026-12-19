@@ -1,9 +1,12 @@
 //! HTTP server plumbing shared by every service.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tower_http::trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
@@ -28,6 +31,46 @@ pub fn base_router(config: &ServiceConfig) -> Router {
         version: config.version,
     };
     Router::new().route("/health", get(move || async move { Json(health) }))
+}
+
+/// The argument that makes a service binary check its own health instead of starting.
+pub const HEALTH_ARG: &str = "health";
+
+/// Docker's health check for images with no shell or curl: when the binary was started as
+/// `<binary> health`, asks the running service's `GET /health` (on `ARET_HTTP_ADDR`) and exits 0 if
+/// it answers 200, 1 otherwise. Returns at once otherwise. Call it first thing in `main`, right after
+/// reading the configuration.
+pub async fn exit_if_health_check(config: &ServiceConfig) {
+    if std::env::args().nth(1).as_deref() != Some(HEALTH_ARG) {
+        return;
+    }
+    let healthy: bool = tokio::time::timeout(Duration::from_secs(3), answers_ok(config.http_addr))
+        .await
+        .is_ok_and(|answer| answer.unwrap_or(false));
+    std::process::exit(if healthy { 0 } else { 1 });
+}
+
+/// Whether the service listening on `address` answers `GET /health` with 200. A server bound to
+/// every address (0.0.0.0, ::) is asked on loopback.
+async fn answers_ok(address: SocketAddr) -> std::io::Result<bool> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut target: SocketAddr = address;
+    if target.ip().is_unspecified() {
+        let loopback: IpAddr = match target.ip() {
+            IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        };
+        target.set_ip(loopback);
+    }
+    let mut stream = TcpStream::connect(target).await?;
+    stream
+        .write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .await?;
+    // The status line starts "HTTP/1.x 200"
+    let mut start = [0u8; 12];
+    stream.read_exact(&mut start).await?;
+    Ok(start.ends_with(b" 200"))
 }
 
 /// Serves `router` on the configured address, logging each request, until Ctrl-C or SIGTERM
@@ -105,5 +148,35 @@ mod tests {
             json,
             serde_json::json!({ "status": "ok", "service": "tracks", "version": "1.2.3" })
         );
+    }
+
+    #[tokio::test]
+    async fn the_health_check_sees_a_running_service_and_a_missing_one() {
+        let config = ServiceConfig::try_new("tracks", "1.2.3", 8082, None).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let running: SocketAddr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, base_router(&config)).into_future());
+        assert!(answers_ok(running).await.unwrap());
+        // Bound to every address, it's asked on loopback
+        let everywhere = SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), running.port());
+        assert!(answers_ok(everywhere).await.unwrap());
+
+        // Nothing listening: an error, which the check reports as unhealthy
+        let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let missing: SocketAddr = free.local_addr().unwrap();
+        drop(free);
+        assert!(answers_ok(missing).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_health_check_rejects_an_error_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address: SocketAddr = listener.local_addr().unwrap();
+        let failing = Router::new().route(
+            "/health",
+            get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+        );
+        tokio::spawn(axum::serve(listener, failing).into_future());
+        assert!(!answers_ok(address).await.unwrap());
     }
 }

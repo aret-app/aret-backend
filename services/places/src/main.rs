@@ -16,6 +16,8 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init();
     let config = ServiceConfig::try_from_env("places", env!("CARGO_PKG_VERSION"), DEFAULT_PORT)?;
+    // `<binary> health`: Docker's health check (compose.yaml), then exit
+    server::exit_if_health_check(&config).await;
     let database_url: String = std::env::var(db::DATABASE_URL_ENV)
         .map_err(|_| "DATABASE_URL is not set (see README: Local stack)")?;
     // The folder aret-infra's server/fetch-maps.sh fills: tiles and catalogue
