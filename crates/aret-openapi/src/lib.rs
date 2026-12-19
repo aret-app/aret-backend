@@ -64,6 +64,28 @@ mod tests {
     }
 
     #[test]
+    fn every_referenced_schema_is_defined() {
+        // A `$ref` to a schema no ApiDoc registers breaks client generation (the app's tiles
+        // endpoint referenced `Tileset`, never defined)
+        const PREFIX: &str = "#/components/schemas/";
+        let spec = spec();
+        let defined = spec
+            .components
+            .as_ref()
+            .map(|components| components.schemas.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let json = spec_json();
+        for piece in json.split(PREFIX).skip(1) {
+            let name = piece.split('"').next().unwrap_or_default();
+            assert!(
+                defined.iter().any(|schema| schema == name),
+                "{name} is referenced but not defined: add it to its service's ApiDoc \
+                 `components(schemas(...))`"
+            );
+        }
+    }
+
+    #[test]
     fn every_public_endpoint_is_documented() {
         let paths: Vec<String> = spec().paths.paths.keys().cloned().collect();
         for expected in [

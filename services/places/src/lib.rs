@@ -130,7 +130,7 @@ impl AppState {
         plan::plan_gpx,
         maps::tile,
     ),
-    components(schemas(aret_common::error::ProblemDetails)),
+    components(schemas(aret_common::error::ProblemDetails, maps::Tileset)),
     modifiers(&BearerAuth),
     security(("bearer" = []))
 )]
