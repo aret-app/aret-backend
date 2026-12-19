@@ -1,6 +1,6 @@
 //! Track statistics computed on the server. Distance comes from PostGIS (see [`crate::store`]).
 
-use crate::model::TrackPoint;
+use crate::model::RecordedPoint;
 
 /// Elevation changes smaller than this are treated as GPS/barometer noise, in metres.
 pub const ELEVATION_NOISE_M: f64 = 3.0;
@@ -15,21 +15,22 @@ pub struct ElevationGain {
 }
 
 /// Sums climbs and descents, ignoring wiggles smaller than [`ELEVATION_NOISE_M`]: a change only
-/// counts once the elevation has moved at least that far from the last counted point.
-pub fn elevation_gain(points: &[TrackPoint]) -> ElevationGain {
-    let Some(first) = points.first() else {
+/// counts once the elevation has moved at least that far from the last counted point. Points
+/// without elevation are skipped.
+pub fn elevation_gain(points: &[RecordedPoint]) -> ElevationGain {
+    let mut elevations = points.iter().filter_map(|point| point.ele);
+    let Some(mut reference) = elevations.next() else {
         return ElevationGain::default();
     };
     let mut gain = ElevationGain::default();
-    let mut reference: f64 = first.ele;
-    for point in &points[1..] {
-        let change: f64 = point.ele - reference;
+    for ele in elevations {
+        let change: f64 = ele - reference;
         if change >= ELEVATION_NOISE_M {
             gain.ascent_m += change;
-            reference = point.ele;
+            reference = ele;
         } else if change <= -ELEVATION_NOISE_M {
             gain.descent_m -= change;
-            reference = point.ele;
+            reference = ele;
         }
     }
     gain
@@ -41,14 +42,15 @@ mod tests {
 
     use time::macros::datetime;
 
-    fn track(elevations: &[f64]) -> Vec<TrackPoint> {
+    fn track(elevations: &[f64]) -> Vec<RecordedPoint> {
         elevations
             .iter()
-            .map(|&ele| TrackPoint {
+            .map(|&ele| RecordedPoint {
+                time: datetime!(2026-08-01 8:00 UTC),
                 lat: 44.0,
                 lon: 10.0,
-                ele,
-                time: datetime!(2026-08-01 8:00 UTC),
+                ele: Some(ele),
+                speed: None,
             })
             .collect()
     }
@@ -69,6 +71,23 @@ mod tests {
                 descent_m: 20.0
             }
         );
+    }
+
+    #[test]
+    fn skips_points_without_elevation() {
+        let mut points = track(&[1000.0, 0.0, 1010.0, 0.0, 1004.0]);
+        points[1].ele = None;
+        points[3].ele = None;
+        assert_eq!(
+            elevation_gain(&points),
+            ElevationGain {
+                ascent_m: 10.0,
+                descent_m: 6.0
+            },
+            "unknown elevations are not zero"
+        );
+        points.iter_mut().for_each(|point| point.ele = None);
+        assert_eq!(elevation_gain(&points), ElevationGain::default());
     }
 
     #[test]

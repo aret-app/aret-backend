@@ -501,3 +501,504 @@ async fn uploads_racing_the_purge_leave_nothing_behind() {
     assert_eq!(track_count(&db, user).await, 0);
     db.drop_database().await;
 }
+
+// ---- live tracks: batched points, breaks, completed flag
+
+/// A fix at 08:`minute` on 2026-08-01, `step` × 0.0045° (~500 m) north of the start.
+fn fix(minute: u32, step: f64, ele: Option<f64>) -> Value {
+    let mut point = json!({
+        "time": format!("2026-08-01T08:{minute:02}:00Z"),
+        "lat": 44.0 + step * 0.0045,
+        "lon": 10.30,
+        "speed": 1.2,
+    });
+    if let Some(ele) = ele {
+        point["ele"] = json!(ele);
+    }
+    point
+}
+
+fn points_uri(id: Uuid) -> String {
+    format!("/v1/tracks/{id}/points")
+}
+
+/// Number of `table` rows of track `id`.
+async fn row_count(db: &TestDb, table: &str, id: Uuid) -> i64 {
+    let query = match table {
+        "track_points" => "SELECT count(*) FROM track_points WHERE track_id = $1",
+        _ => "SELECT count(*) FROM track_breaks WHERE track_id = $1",
+    };
+    sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .expect("count rows")
+}
+
+#[tokio::test]
+async fn the_first_batch_creates_a_live_track() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+
+    let first = json!({
+        "title": " Pania ",
+        "route": { "kind": "tour", "ref": "pania-della-croce" },
+        "points": [fix(0, 0.0, Some(1000.0))],
+    });
+    let (status, track) = api
+        .send(Some(user), "POST", &points_uri(id), Some(first))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["id"], json!(id));
+    assert_eq!(track["title"], "Pania");
+    assert_eq!(track["completed"], false);
+    assert_eq!(
+        track["route"],
+        json!({ "kind": "tour", "ref": "pania-della-croce" })
+    );
+    assert_eq!(track["point_count"], 1);
+    assert_eq!(track["distance_m"], 0.0, "one point, no line yet");
+    assert_eq!(track["break_count"], 0);
+
+    let second = json!({
+        "title": "ignored after creation",
+        "route": { "kind": "plan", "ref": "" },
+        "points": [fix(5, 1.0, Some(1010.0)), fix(10, 2.0, Some(1020.0))],
+    });
+    let (status, track) = api
+        .send(Some(user), "POST", &points_uri(id), Some(second))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["title"], "Pania");
+    assert_eq!(track["route"]["kind"], "tour");
+    assert_eq!(track["point_count"], 3);
+    assert_eq!(track["ascent_m"], 20.0);
+    assert_eq!(track["ended_at"], "2026-08-01T08:10:00Z");
+    let distance = track["distance_m"].as_f64().unwrap();
+    assert!(
+        (995.0..1005.0).contains(&distance),
+        "≈ 1 km, got {distance}"
+    );
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn resending_a_batch_changes_nothing() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let batch = json!({
+        "points": [fix(0, 0.0, Some(1000.0)), fix(5, 1.0, Some(1010.0))],
+        "breaks": [{ "started_at": "2026-08-01T08:06:00Z", "ended_at": null, "lat": 44.0, "lon": 10.3 }],
+    });
+
+    let (_, first) = api
+        .send(Some(user), "POST", &points_uri(id), Some(batch.clone()))
+        .await;
+    let (status, again) = api
+        .send(Some(user), "POST", &points_uri(id), Some(batch))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again, first);
+    assert_eq!(again["point_count"], 2);
+    assert_eq!(again["break_count"], 1);
+    assert_eq!(row_count(&db, "track_points", id).await, 2);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn out_of_order_batches_are_kept_in_time_order() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let later = json!({ "points": [fix(10, 2.0, Some(1020.0)), fix(5, 1.0, Some(1010.0))] });
+    let earlier = json!({ "points": [fix(0, 0.0, Some(1000.0))] });
+
+    api.send(Some(user), "POST", &points_uri(id), Some(later))
+        .await;
+    let (status, track) = api
+        .send(Some(user), "POST", &points_uri(id), Some(earlier))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["started_at"], "2026-08-01T08:00:00Z");
+    assert_eq!(track["ascent_m"], 20.0, "climb computed in time order");
+    let (_, detail) = api
+        .send(Some(user), "GET", &format!("/v1/tracks/{id}"), None)
+        .await;
+    let times: Vec<&str> = detail["points"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| point["time"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        times,
+        [
+            "2026-08-01T08:00:00Z",
+            "2026-08-01T08:05:00Z",
+            "2026-08-01T08:10:00Z"
+        ]
+    );
+    assert_eq!(detail["points"][0]["speed"], 1.2);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_later_batch_closes_an_ongoing_break() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let open = json!({
+        "points": [fix(0, 0.0, Some(1000.0))],
+        "breaks": [{ "started_at": "2026-08-01T08:01:00Z", "ended_at": null, "lat": 44.0, "lon": 10.3 }],
+    });
+    // The night in the tent is over: only the break changes, no new point yet
+    let closed = json!({
+        "breaks": [{ "started_at": "2026-08-01T08:01:00Z", "ended_at": "2026-08-02T06:30:00Z", "lat": 44.0, "lon": 10.3 }],
+    });
+
+    api.send(Some(user), "POST", &points_uri(id), Some(open.clone()))
+        .await;
+    let (status, track) = api
+        .send(Some(user), "POST", &points_uri(id), Some(closed))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["break_count"], 1);
+
+    // A retry of the first batch arriving late doesn't reopen the break
+    api.send(Some(user), "POST", &points_uri(id), Some(open))
+        .await;
+    let (_, detail) = api
+        .send(Some(user), "GET", &format!("/v1/tracks/{id}"), None)
+        .await;
+    assert_eq!(
+        detail["breaks"],
+        json!([{ "started_at": "2026-08-01T08:01:00Z", "ended_at": "2026-08-02T06:30:00Z", "lat": 44.0, "lon": 10.3 }])
+    );
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn completed_tracks_are_filtered_and_closed_to_new_points() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, live, uploaded) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let batch = json!({ "points": [fix(30, 0.0, Some(1000.0))] });
+    api.send(Some(user), "POST", &points_uri(live), Some(batch.clone()))
+        .await;
+    let (_, whole) = api
+        .send(Some(user), "POST", "/v1/tracks", Some(hike(uploaded, 0)))
+        .await;
+    assert_eq!(whole["completed"], true, "whole uploads are completed");
+    assert_eq!(whole["route"], Value::Null);
+
+    let (_, resumable) = api
+        .send(Some(user), "GET", "/v1/tracks?completed=false", None)
+        .await;
+    assert_eq!(resumable["items"].as_array().unwrap().len(), 1);
+    assert_eq!(resumable["items"][0]["id"], json!(live));
+
+    let finish = json!({ "completed": true, "title": "Done" });
+    let (status, track) = api
+        .send(
+            Some(user),
+            "PATCH",
+            &format!("/v1/tracks/{live}"),
+            Some(finish),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["completed"], true);
+    assert_eq!(track["title"], "Done");
+    let (_, resumable) = api
+        .send(Some(user), "GET", "/v1/tracks?completed=false", None)
+        .await;
+    assert_eq!(resumable["items"], json!([]));
+    let (_, finished) = api
+        .send(Some(user), "GET", "/v1/tracks?completed=true", None)
+        .await;
+    assert_eq!(finished["items"].as_array().unwrap().len(), 2);
+
+    let more = json!({ "points": [fix(35, 1.0, Some(1000.0))] });
+    let (status, _) = api
+        .send(Some(user), "POST", &points_uri(live), Some(more.clone()))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(row_count(&db, "track_points", live).await, 1);
+
+    let resume = json!({ "completed": false });
+    let (_, track) = api
+        .send(
+            Some(user),
+            "PATCH",
+            &format!("/v1/tracks/{live}"),
+            Some(resume),
+        )
+        .await;
+    assert_eq!(track["title"], "Done", "title kept when absent");
+    let (status, track) = api
+        .send(Some(user), "POST", &points_uri(live), Some(more))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(track["point_count"], 2);
+
+    let (status, _) = api
+        .send(
+            Some(user),
+            "PATCH",
+            &format!("/v1/tracks/{}", Uuid::new_v4()),
+            Some(json!({ "completed": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn rejects_invalid_batches() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let open_break =
+        json!({ "started_at": "2026-08-01T08:01:00Z", "ended_at": null, "lat": 44.0, "lon": 10.3 });
+    let mut bad_lat = fix(0, 0.0, None);
+    bad_lat["lat"] = json!(91.0);
+    let mut bad_speed = fix(0, 0.0, None);
+    bad_speed["speed"] = json!(-1.0);
+    let bad_ele = fix(0, 0.0, Some(20_000.0));
+    let mut future = fix(0, 0.0, None);
+    future["time"] = json!("2999-01-01T00:00:00Z");
+    let too_many: Vec<Value> = (0..5_001).map(|_| fix(0, 0.0, None)).collect();
+
+    for (batch, detail) in [
+        (
+            json!({ "points": [bad_lat] }),
+            "point 0 has an invalid latitude, longitude, elevation or speed",
+        ),
+        (
+            json!({ "points": [bad_speed] }),
+            "point 0 has an invalid latitude, longitude, elevation or speed",
+        ),
+        (
+            json!({ "points": [bad_ele] }),
+            "point 0 has an invalid latitude, longitude, elevation or speed",
+        ),
+        (json!({ "points": [future] }), "point 0 is in the future"),
+        (
+            json!({ "points": too_many }),
+            "a batch can have at most 5000 points",
+        ),
+        (
+            json!({ "points": [fix(0, 0.0, None)], "breaks": [open_break, open_break] }),
+            "break 1 has the same started_at as an earlier one",
+        ),
+        (
+            json!({ "points": [fix(0, 0.0, None)], "route": { "kind": "trail", "ref": "" } }),
+            "",
+        ),
+    ] {
+        let (status, problem) = api
+            .send(Some(user), "POST", &points_uri(id), Some(batch))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+        if !detail.is_empty() {
+            assert_eq!(problem["detail"], detail);
+        }
+    }
+    assert_eq!(
+        row_count(&db, "track_points", id).await,
+        0,
+        "nothing stored"
+    );
+
+    let (status, _) = api
+        .send(
+            Some(user),
+            "POST",
+            &points_uri(id),
+            Some(json!({ "breaks": [{ "started_at": "2026-08-01T08:01:00Z", "ended_at": null, "lat": 44.0, "lon": 10.3 }] })),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a batch without points can't create a track"
+    );
+    let (status, _) = api
+        .send(None, "POST", &points_uri(id), Some(json!({ "points": [] })))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn stats_skip_points_without_elevation() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let batch = json!({
+        "points": [
+            fix(0, 0.0, Some(1000.0)),
+            fix(5, 1.0, None),
+            fix(10, 2.0, Some(1010.0)),
+            fix(15, 3.0, None),
+        ],
+    });
+
+    let (status, track) = api
+        .send(Some(user), "POST", &points_uri(id), Some(batch))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["ascent_m"], 10.0, "missing elevations are not 0 m");
+    assert_eq!(track["descent_m"], 0.0);
+    let distance = track["distance_m"].as_f64().unwrap();
+    assert!(
+        (1495.0..1505.0).contains(&distance),
+        "≈ 1.5 km, got {distance}"
+    );
+    let (_, detail) = api
+        .send(Some(user), "GET", &format!("/v1/tracks/{id}"), None)
+        .await;
+    assert!(
+        detail["points"][1].get("ele").is_none(),
+        "no invented elevation"
+    );
+    assert_eq!(detail["points"][2]["ele"], 1010.0);
+    let (status, _, _) = api
+        .send_raw(user, "GET", &format!("/v1/tracks/{id}/gpx"), Vec::new())
+        .await;
+    assert_eq!(status, StatusCode::OK, "exports without elevation");
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn live_tracks_belong_to_their_owner_only() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (owner, stranger, id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let batch = json!({ "points": [fix(0, 0.0, Some(1000.0))] });
+    api.send(Some(owner), "POST", &points_uri(id), Some(batch))
+        .await;
+
+    let more = json!({ "points": [fix(5, 1.0, Some(1000.0))] });
+    let (status, _) = api
+        .send(Some(stranger), "POST", &points_uri(id), Some(more))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another user's id");
+    let (status, _) = api
+        .send(
+            Some(stranger),
+            "PATCH",
+            &format!("/v1/tracks/{id}"),
+            Some(json!({ "completed": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, page) = api
+        .send(Some(stranger), "GET", "/v1/tracks?completed=false", None)
+        .await;
+    assert_eq!(page["items"], json!([]));
+    let (_, track) = api
+        .send(Some(owner), "GET", &format!("/v1/tracks/{id}"), None)
+        .await;
+    assert_eq!(track["point_count"], 1, "untouched");
+    assert_eq!(track["completed"], false);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn purging_a_user_removes_their_points_and_breaks() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    let batch = json!({
+        "points": [fix(0, 0.0, Some(1000.0)), fix(5, 1.0, None)],
+        "breaks": [{ "started_at": "2026-08-01T08:01:00Z", "ended_at": null, "lat": 44.0, "lon": 10.3 }],
+    });
+    api.send(Some(user), "POST", &points_uri(id), Some(batch))
+        .await;
+    assert_eq!(row_count(&db, "track_points", id).await, 2);
+
+    aret_tracks::store::purge_user(&db.pool, user)
+        .await
+        .expect("purge");
+
+    assert_eq!(row_count(&db, "track_points", id).await, 0);
+    assert_eq!(row_count(&db, "track_breaks", id).await, 0);
+    let (status, _) = api
+        .send(
+            Some(user),
+            "POST",
+            &points_uri(id),
+            Some(json!({ "points": [fix(10, 2.0, None)] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "deleted account");
+    db.drop_database().await;
+}
+
+/// Tracks saved before migration 0003 keep their points, and become completed.
+#[tokio::test]
+async fn migration_moves_existing_points_into_their_table() {
+    let before_live_tracks = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(aret_tracks::db::MIGRATOR.migrations[..2].to_vec()),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDb::try_create(&before_live_tracks).await else {
+        return;
+    };
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO tracks (id, owner_id, title, started_at, ended_at, distance_m, ascent_m, \
+                             descent_m, point_count, geom) \
+         VALUES ($1, $2, 'Old', '2026-08-01T08:00:00Z', '2026-08-01T08:00:01.5Z', 111, 2.5, 0, 2, \
+                 ST_GeomFromText('LINESTRING ZM (10.3 44.0 1000 1785571200, \
+                                                 10.3 44.001 1002.5 1785571201.5)', 4326))",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(&db.pool)
+    .await
+    .expect("insert an old track");
+
+    aret_tracks::db::migrate(&db.pool).await.expect("migrate");
+
+    let api = TestApi::new(&db);
+    let (status, track) = api
+        .send(Some(user), "GET", &format!("/v1/tracks/{id}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{track}");
+    assert_eq!(track["completed"], true);
+    assert_eq!(track["route"], Value::Null);
+    assert_eq!(track["breaks"], json!([]));
+    assert_eq!(
+        track["points"],
+        json!([
+            { "time": "2026-08-01T08:00:00Z", "lat": 44.0, "lon": 10.3, "ele": 1000.0 },
+            { "time": "2026-08-01T08:00:01.5Z", "lat": 44.001, "lon": 10.3, "ele": 1002.5 },
+        ])
+    );
+    db.drop_database().await;
+}

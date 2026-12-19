@@ -71,7 +71,7 @@ pub fn write_track(track: &TrackDetail) -> Result<Vec<u8>, gpx::errors::GpxError
         .iter()
         .map(|point| {
             let mut waypoint = Waypoint::new(Point::new(point.lon, point.lat));
-            waypoint.elevation = Some(point.ele);
+            waypoint.elevation = point.ele;
             waypoint.time = Some(point.time.into());
             waypoint
         })
@@ -96,7 +96,7 @@ pub fn write_track(track: &TrackDetail) -> Result<Vec<u8>, gpx::errors::GpxError
 
 /// Fills gaps by linear interpolation between the nearest known elevations (by point index);
 /// gaps at the ends take the nearest known value. `None` if no elevation is known at all.
-fn fill_missing_elevations(elevations: &[Option<f64>]) -> Option<Vec<f64>> {
+pub(crate) fn fill_missing_elevations(elevations: &[Option<f64>]) -> Option<Vec<f64>> {
     let known: Vec<(usize, f64)> = elevations
         .iter()
         .enumerate()
@@ -191,8 +191,12 @@ mod tests {
                 ascent_m: 0.0,
                 descent_m: 0.0,
                 point_count: 6,
+                completed: true,
+                route: None,
+                break_count: 0,
             },
-            points: imported.points.clone(),
+            points: imported.points.iter().copied().map(Into::into).collect(),
+            breaks: Vec::new(),
         };
         let exported = write_track(&detail).unwrap();
         assert_eq!(parse_track(&exported).unwrap(), imported);
