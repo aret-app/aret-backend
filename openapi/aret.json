@@ -3035,6 +3035,15 @@
           }
         }
       },
+      "Tileset": {
+        "type": "string",
+        "description": "The tile sets served.",
+        "enum": [
+          "basemap",
+          "routes",
+          "terrain"
+        ]
+      },
       "TourDetail": {
         "allOf": [
           {
