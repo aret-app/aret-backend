@@ -294,6 +294,13 @@ pub struct TourSummary {
     pub ele_max: f64,
     /// The walked lines (one for out-and-back, two for a loop).
     pub geometry: MultiLineString,
+    /// Only for a tour that doesn't reach the place (`reaches: false`): straight-line metres from
+    /// its closest point to the place. No claim that the place can be seen from there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approach_m: Option<f64>,
+    /// That closest point (on the way out, for an out-and-back).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approach: Option<PointOnTrack>,
 }
 
 /// `GET /v1/tours`.
@@ -301,6 +308,9 @@ pub struct TourSummary {
 pub struct ToursAnswer {
     /// The place.
     pub place: TargetPlace,
+    /// `true`: the tours reach the place. `false`: none does; `tours` are then the ones coming
+    /// closest to it if asked with `closest=true` (each with `approach_m`), else empty.
+    pub reaches: bool,
     /// Quickest first.
     pub tours: Vec<TourSummary>,
     /// Credits.

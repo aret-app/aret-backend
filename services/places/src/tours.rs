@@ -30,6 +30,12 @@ const LOOP_MAX_OVERLAP: f64 = 0.3;
 const LOOP_MAX_LONGER: f64 = 1.5;
 /// Extra cost of the way up's edges when looking for a different way down.
 const LOOP_PENALTY: f64 = 4.0;
+/// For a place no tour reaches, tours come near it from network points within this distance.
+pub const NEAR_RADIUS_M: f64 = 3_000.0;
+/// At most this many points to come near from (one network search each, plus the loops' searches).
+const MAX_APPROACHES: usize = 3;
+/// Points to come near from at least this far apart.
+const DISTINCT_APPROACHES_M: f64 = 500.0;
 
 /// What kind of start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +145,21 @@ pub struct Tour {
     pub difficulty: String,
     /// Highest point reached.
     pub max_ele: f64,
+    /// Only for a tour that doesn't reach the place ([`tours_near`]): where it comes closest.
+    pub approach: Option<Approach>,
+}
+
+/// Where a tour comes closest to a place it doesn't reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Approach {
+    /// Straight-line metres from there to the place.
+    pub offset_m: f64,
+    /// Metres from the tour's start (the way out, for an out-and-back).
+    pub distance_m: f64,
+    /// (longitude, latitude).
+    pub position: (f64, f64),
+    /// Elevation in metres.
+    pub ele: f64,
 }
 
 /// The tours from `starts` to `place`, quickest first.
@@ -149,9 +170,74 @@ pub fn tours(
     reach_m: f64,
     limit: usize,
 ) -> Vec<Tour> {
-    let Some(target) = network.snap(place, reach_m) else {
-        return Vec::new();
-    };
+    let mut tours: Vec<Tour> = Vec::new();
+    if let Some(target) = network.snap(place, reach_m) {
+        pick(network, starts, target, place, limit, &mut tours);
+    }
+    tours.sort_by_key(|tour| tour.duration_min);
+    tours
+}
+
+/// For a place no tour reaches: the tours to the points of the network closest to it (within
+/// [`NEAR_RADIUS_M`], straight line), quickest first, each with its [`Approach`]. Tries the
+/// closest point first, then up to [`MAX_APPROACHES`] in all, at least [`DISTINCT_APPROACHES_M`]
+/// apart: a few ways to come near, not many tours to the same spot.
+pub fn tours_near(
+    network: &Network,
+    starts: &[Access],
+    place: (f64, f64),
+    limit: usize,
+) -> Vec<Tour> {
+    let mut approaches: Vec<network::Snap> = Vec::new();
+    for snap in network.closest_points(place, NEAR_RADIUS_M) {
+        if approaches.len() >= MAX_APPROACHES {
+            break;
+        }
+        let distinct = approaches
+            .iter()
+            .all(|a| network::distance(a.point, snap.point) >= DISTINCT_APPROACHES_M);
+        if distinct {
+            approaches.push(snap);
+        }
+    }
+    // The same picking order whatever `limit` is: a longer list holds every shorter one, so the
+    // detail (asked with the longest) finds each listed tour
+    let mut tours: Vec<Tour> = Vec::new();
+    for target in approaches {
+        pick(network, starts, target, place, limit, &mut tours);
+    }
+    for tour in &mut tours {
+        tour.approach = approach(tour, place);
+    }
+    tours.sort_by_key(|tour| tour.duration_min);
+    tours
+}
+
+/// Where a tour passes closest to `place`.
+fn approach(tour: &Tour, place: (f64, f64)) -> Option<Approach> {
+    let track = crate::detail::track(tour);
+    let near = network::nearest_on_line(place, &track.line)?;
+    Some(Approach {
+        offset_m: near.offset_m,
+        distance_m: near.distance_m,
+        position: near.point,
+        ele: network::elevation_at(&track.profile, near.distance_m)?,
+    })
+}
+
+/// Adds to `tours`, up to `limit`, the tours from `starts` to `target` (whose place is `place`),
+/// from starts at least 1 km from those already there; the quickest starts first.
+fn pick(
+    network: &Network,
+    starts: &[Access],
+    target: network::Snap,
+    place: (f64, f64),
+    limit: usize,
+    tours: &mut Vec<Tour>,
+) {
+    if tours.len() >= limit {
+        return; // full: no search
+    }
     let reach = network.reach(target, MAX_ONE_WAY_H, &[], 1.0);
 
     let mut candidates: Vec<&Access> = starts
@@ -165,7 +251,6 @@ pub fn tours(
             .then(a.kind.rank().cmp(&b.kind.rank()))
     });
 
-    let mut tours: Vec<Tour> = Vec::new();
     for start in candidates {
         if tours.len() >= limit {
             break;
@@ -190,8 +275,6 @@ pub fn tours(
             None => out_and_back(start, up),
         });
     }
-    tours.sort_by_key(|tour| tour.duration_min);
-    tours
 }
 
 /// A second way between the start and the place that avoids the way up, if there is a good one.
@@ -397,6 +480,7 @@ fn out_and_back(start: &Access, up: Leg) -> Tour {
         max_ele: up.max_ele,
         up,
         down: None,
+        approach: None,
     }
 }
 
@@ -414,6 +498,7 @@ fn loop_tour(start: &Access, up: Leg, down: Leg) -> Tour {
         max_ele: up.max_ele.max(down.max_ele),
         up,
         down: Some(down),
+        approach: None,
     }
 }
 
@@ -521,6 +606,81 @@ mod tests {
         ]);
         let start = village(&network, (10.3, 44.0), "Valley");
         assert!(tours(&network, &[start], (10.3005, 44.009), 200.0, 6).is_empty());
+    }
+
+    #[test]
+    fn comes_as_close_as_the_network_goes() {
+        // CAI 1 climbs from the village and ends ~667 m south of the peak
+        let network = Network::build(&[straight(1, (10.3, 44.0), 5, 500.0, 50.0)]);
+        let start = village(&network, (10.3, 44.0), "Valley");
+        let peak = (10.3, 44.010);
+        let starts = std::slice::from_ref(&start);
+        assert!(tours(&network, starts, peak, 200.0, 6).is_empty());
+
+        let near = tours_near(&network, starts, peak, 6);
+        assert_eq!(near.len(), 1);
+        let tour = &near[0];
+        assert_eq!(tour.up.top_ele, 700.0);
+        let approach = tour.approach.expect("where it comes closest");
+        let end = (10.3, 44.004);
+        assert!((approach.offset_m - network::distance(end, peak)).abs() < 1.0);
+        assert!(
+            (approach.offset_m - 667.0).abs() < 2.0,
+            "{}",
+            approach.offset_m
+        );
+        assert!(network::distance(approach.position, end) < 1.0);
+        assert!((approach.distance_m - tour.up.length_m).abs() < 1.0);
+        assert_eq!(approach.ele, 700.0);
+    }
+
+    #[test]
+    fn comes_near_from_a_few_distinct_points_closest_first() {
+        // CAI 1 ends ~667 m south of the peak; CAI 2, from another village, ends ~560 m east
+        let east: Vec<(f64, f64)> = (0..14)
+            .map(|i| (10.320 - 0.001 * f64::from(i), 44.010))
+            .collect();
+        let network = Network::build(&[
+            straight(1, (10.3, 44.0), 5, 500.0, 50.0),
+            route(2, east, 600.0, 30.0),
+        ]);
+        let starts = [
+            village(&network, (10.3, 44.0), "South"),
+            village(&network, (10.32, 44.010), "East"),
+        ];
+        let peak = (10.3, 44.010);
+        let near = tours_near(&network, &starts, peak, 6);
+        assert_eq!(near.len(), 2);
+        let mut offsets: Vec<f64> = near
+            .iter()
+            .map(|t| t.approach.expect("approach").offset_m.round())
+            .collect();
+        offsets.sort_by(f64::total_cmp);
+        assert!((offsets[0] - 560.0).abs() < 5.0, "{offsets:?}");
+        assert!((offsets[1] - 667.0).abs() < 5.0, "{offsets:?}");
+
+        // With room for one, the closest point's tour; a longer list holds it (the detail's lookup)
+        let one = tours_near(&network, &starts, peak, 1);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].start.name, "East");
+        assert!(near.iter().any(|t| t.start.id == one[0].start.id));
+    }
+
+    #[test]
+    fn nothing_near_beyond_the_radius() {
+        let network = Network::build(&[straight(1, (10.3, 44.0), 5, 500.0, 50.0)]);
+        let start = village(&network, (10.3, 44.0), "Valley");
+        // ~4.4 km north of the route's end
+        assert!(tours_near(&network, &[start], (10.3, 44.044), 6).is_empty());
+    }
+
+    #[test]
+    fn a_reached_place_has_no_approach() {
+        let network = Network::build(&[straight(1, (10.3, 44.0), 5, 500.0, 50.0)]);
+        let start = village(&network, (10.3, 44.0), "Valley");
+        let found = tours(&network, &[start], (10.3, 44.004), 200.0, 6);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].approach, None);
     }
 
     #[test]

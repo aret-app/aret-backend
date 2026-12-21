@@ -309,13 +309,23 @@ impl Network {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// The nearest point of the network to `point`, if within `max_m` metres (under ~1 km).
+    /// The nearest point of the network to `point`, if within `max_m` metres.
     pub fn snap(&self, point: (f64, f64), max_m: f64) -> Option<Snap> {
-        let (x, y) = cell(point);
-        let mut best: Option<Snap> = None;
+        self.closest_points(point, max_m).into_iter().next()
+    }
+
+    /// The closest point of each edge within `max_m` metres of `point`, nearest first. Looks only at
+    /// the grid cells within `max_m`: the work grows with the radius, not with the network.
+    pub fn closest_points(&self, point: (f64, f64), max_m: f64) -> Vec<Snap> {
+        // Degrees spanning `max_m`: a degree of latitude is ~111 km, of longitude less by cos(lat)
+        let lat_deg = max_m / 111_000.0;
+        let lon_deg = lat_deg / point.1.to_radians().cos().max(0.1);
+        let (west, south) = cell((point.0 - lon_deg, point.1 - lat_deg));
+        let (east, north) = cell((point.0 + lon_deg, point.1 + lat_deg));
         let mut seen = std::collections::HashSet::new();
-        for cx in x - 1..=x + 1 {
-            for cy in y - 1..=y + 1 {
+        let mut found: Vec<Snap> = Vec::new();
+        for cx in west..=east {
+            for cy in south..=north {
                 for &edge in self.grid.get(&(cx, cy)).into_iter().flatten() {
                     if !seen.insert(edge) {
                         continue;
@@ -323,8 +333,8 @@ impl Network {
                     let Some(near) = nearest_on_line(point, &self.edges[edge].line) else {
                         continue;
                     };
-                    if near.offset_m <= max_m && best.is_none_or(|b| near.offset_m < b.offset_m) {
-                        best = Some(Snap {
+                    if near.offset_m <= max_m {
+                        found.push(Snap {
                             edge,
                             point: near.point,
                             distance_m: near.distance_m,
@@ -334,7 +344,8 @@ impl Network {
                 }
             }
         }
-        best
+        found.sort_by(|a, b| a.offset_m.total_cmp(&b.offset_m));
+        found
     }
 
     /// Effort from every node to `target`, up to `max_hours`; edges in `penalised` cost
@@ -577,13 +588,18 @@ pub fn climb(elevations: &[f64]) -> (f64, f64) {
 
 /// Closest point of a line to a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Near {
-    point: (f64, f64),
-    distance_m: f64,
-    offset_m: f64,
+pub(crate) struct Near {
+    /// The closest point of the line.
+    pub point: (f64, f64),
+    /// How far along the line it is, in metres from its start.
+    pub distance_m: f64,
+    /// How far it is from the point, in metres.
+    pub offset_m: f64,
 }
 
-fn nearest_on_line(target: (f64, f64), line: &[(f64, f64)]) -> Option<Near> {
+/// The closest point of `line` to `target` (the first one on a tie: on the way out, for a line
+/// that comes back the same way).
+pub(crate) fn nearest_on_line(target: (f64, f64), line: &[(f64, f64)]) -> Option<Near> {
     let mut best: Option<Near> = None;
     let mut walked = 0.0;
     // Flat projection around the target: fine for the short segments of a trail
