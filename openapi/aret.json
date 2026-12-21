@@ -349,6 +349,139 @@
         }
       }
     },
+    "/api/places/v1/plan/trace": {
+      "post": {
+        "tags": [
+          "planning"
+        ],
+        "summary": "`POST /v1/plan/trace`: a route along a line the hiker walked, on the paths and roads it was\nwalked on, with the same detail as a tour. 422 when the trace matches no path or road.",
+        "description": "Plans a route along a walked line (e.g. a recorded hike, to repeat it): the trace is matched to the paths, tracks and roads it was walked on, in the same direction and loops included, with no difficulty limit. The answer is the same as `POST /v1/plan`'s; its `points` are the start and end of the trace.",
+        "operationId": "plan_trace_route",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TraceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The route with its detail card",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not 2 to 5,000 points, outside Italy, or longer than 150 km",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The trace matches no path or road",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many plans from this address (gateway)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Route planning unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/places/v1/plan/trace/gpx": {
+      "post": {
+        "tags": [
+          "planning"
+        ],
+        "summary": "`POST /v1/plan/trace/gpx`: the same route along a trace as a GPX 1.1 download.",
+        "operationId": "plan_trace_gpx",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TraceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "GPX 1.1 file (attachment)",
+            "content": {
+              "application/gpx+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not 2 to 5,000 points, outside Italy, or longer than 150 km",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The trace matches no path or road",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Route planning unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/places/v1/routes": {
       "get": {
         "tags": [
@@ -2058,7 +2191,7 @@
                     "format": "double"
                   }
                 },
-                "description": "The points asked for."
+                "description": "The points asked for; along a trace, its start and end."
               },
               "round_trip": {
                 "type": "boolean",
@@ -3293,6 +3426,42 @@
             "$ref": "#/components/schemas/DataInfo",
             "description": "Credits."
           }
+        }
+      },
+      "TraceRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/plan/trace` and `POST /v1/plan/trace/gpx`.",
+        "required": [
+          "trace"
+        ],
+        "properties": {
+          "trace": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "[longitude, latitude] of a line the hiker walked, in the direction walked: 2 to 5,000\npoints (one every ~25 m is plenty), at most 150 km long, in Italy."
+          }
+        },
+        "example": {
+          "trace": [
+            [
+              10.342544,
+              44.052598
+            ],
+            [
+              10.342301,
+              44.052412
+            ],
+            [
+              10.341987,
+              44.0523
+            ]
+          ]
         }
       },
       "TrackBreak": {

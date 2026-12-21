@@ -13,8 +13,12 @@
 //!   trail climb the same metres. Walking time: DIN 33466.
 //! - **Round trip:** back from the last point to the start, by the alternative that shares the
 //!   least of the way out.
+//! - **Along a trace** (`POST /v1/plan/trace`): a line the hiker walked is matched to the paths
+//!   and roads with Valhalla's map matching, so repeating a hike follows the same way, loops
+//!   included; then the same detail as any plan.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +42,14 @@ use crate::tours::Graded;
 pub const ROUTING_ENV: &str = "ROUTING_URL";
 /// Most points (start, waypoints, destination) in one plan.
 pub const MAX_POINTS: usize = 8;
+/// Most points in a trace (`POST /v1/plan/trace`): one every 25 m over 125 km.
+pub const MAX_TRACE_POINTS: usize = 5_000;
+/// Longest trace in metres (Valhalla matches up to 200 km, `service_limits.trace.max_distance`).
+pub const MAX_TRACE_M: f64 = 150_000.0;
+/// Longitudes served: Italy with a margin (the routing graph and the elevation cover no more).
+const SERVED_LON: RangeInclusive<f64> = 6.0..=19.0;
+/// Latitudes served (as [`SERVED_LON`]).
+const SERVED_LAT: RangeInclusive<f64> = 35.0..=47.5;
 /// Hardest SAC grade there is: asking Valhalla for it means no limit.
 const NO_LIMIT_SAC: u8 = 6;
 /// A point must be this close to a path or road.
@@ -125,6 +137,9 @@ impl Routing {
             Some(442 | 443) => Err(RoutingError::NoRoute(
                 "no route joins these points within the allowed difficulty".to_owned(),
             )),
+            Some(444) => Err(RoutingError::NoRoute(
+                "the trace could not be matched to paths and roads".to_owned(),
+            )),
             _ => Err(RoutingError::Unavailable(format!("{status}: {answer}"))),
         }
     }
@@ -169,49 +184,86 @@ impl Routing {
                 let shape = leg["shape"]
                     .as_str()
                     .ok_or_else(|| RoutingError::Format("no shape".to_owned()))?;
-                legs.push(self.attributes(shape, max_sac).await?);
+                legs.push(self.attributes(&Line::Routed(shape), max_sac).await?);
             }
             candidates.push(legs);
         }
         Ok(candidates)
     }
 
-    /// A routed shape with the grade and OSM way of each stretch.
-    async fn attributes(&self, shape: &str, max_sac: u8) -> Result<Leg, RoutingError> {
-        let request = json!({
-            "encoded_polyline": shape,
-            "costing": "pedestrian",
-            "costing_options": { "pedestrian": { "max_hiking_difficulty": max_sac } },
-            "shape_match": "edge_walk",
-            "filters": {
-                "attributes": ["edge.sac_scale", "edge.use", "edge.way_id", "edge.begin_shape_index",
-                               "edge.end_shape_index", "shape"],
-                "action": "include",
-            },
-        });
-        let answer = self.call("trace_attributes", &request).await?;
-        let line = decode_polyline6(answer["shape"].as_str().unwrap_or(shape));
-        let along = cumulative(&line);
-        let at = |index: &Value| index.as_u64().and_then(|i| along.get(i as usize)).copied();
-        let mut stretches = Vec::new();
-        for edge in answer["edges"].as_array().into_iter().flatten() {
-            let (Some(from_m), Some(to_m)) =
-                (at(&edge["begin_shape_index"]), at(&edge["end_shape_index"]))
-            else {
-                continue;
-            };
-            stretches.push(Stretch {
-                from_m,
-                to_m,
-                grade: grade(
-                    edge["sac_scale"].as_u64().unwrap_or(0),
-                    edge["use"].as_str().unwrap_or(""),
-                ),
-                way_id: edge["way_id"].as_i64().unwrap_or(0),
-            });
-        }
-        Ok(Leg { line, stretches })
+    /// A line with the grade and OSM way of each stretch.
+    async fn attributes(&self, line: &Line<'_>, max_sac: u8) -> Result<Leg, RoutingError> {
+        let answer = self
+            .call("trace_attributes", &attributes_request(line, max_sac))
+            .await?;
+        // Asked for in the filters; a routed shape is its own match
+        let shape = match (answer["shape"].as_str(), *line) {
+            (Some(shape), _) | (None, Line::Routed(shape)) => shape,
+            (None, Line::Walked(_)) => return Err(RoutingError::Format("no shape".to_owned())),
+        };
+        Ok(leg(shape, &answer))
     }
+}
+
+/// A line to look up on the network.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Line<'a> {
+    /// Valhalla's own shape of a route (polyline, 6 decimals): followed edge by edge.
+    Routed(&'a str),
+    /// [longitude, latitude] points a hiker walked: matched to the likeliest paths and roads.
+    Walked(&'a [(f64, f64)]),
+}
+
+/// Valhalla's `trace_attributes` request for `line`.
+fn attributes_request(line: &Line<'_>, max_sac: u8) -> Value {
+    let mut request = json!({
+        "costing": "pedestrian",
+        "costing_options": { "pedestrian": { "max_hiking_difficulty": max_sac } },
+        "filters": {
+            "attributes": ["edge.sac_scale", "edge.use", "edge.way_id", "edge.begin_shape_index",
+                           "edge.end_shape_index", "shape"],
+            "action": "include",
+        },
+    });
+    match line {
+        Line::Routed(shape) => {
+            request["encoded_polyline"] = Value::from(*shape);
+            request["shape_match"] = Value::from("edge_walk");
+        }
+        Line::Walked(points) => {
+            request["shape"] = points
+                .iter()
+                .map(|&(lon, lat)| json!({ "lon": lon, "lat": lat }))
+                .collect();
+            request["shape_match"] = Value::from("map_snap");
+        }
+    }
+    request
+}
+
+/// The leg of a `trace_attributes` answer whose line is `shape`.
+fn leg(shape: &str, answer: &Value) -> Leg {
+    let line = decode_polyline6(shape);
+    let along = cumulative(&line);
+    let at = |index: &Value| index.as_u64().and_then(|i| along.get(i as usize)).copied();
+    let mut stretches = Vec::new();
+    for edge in answer["edges"].as_array().into_iter().flatten() {
+        let (Some(from_m), Some(to_m)) =
+            (at(&edge["begin_shape_index"]), at(&edge["end_shape_index"]))
+        else {
+            continue;
+        };
+        stretches.push(Stretch {
+            from_m,
+            to_m,
+            grade: grade(
+                edge["sac_scale"].as_u64().unwrap_or(0),
+                edge["use"].as_str().unwrap_or(""),
+            ),
+            way_id: edge["way_id"].as_i64().unwrap_or(0),
+        });
+    }
+    Leg { line, stretches }
 }
 
 /// One routed leg: points and what each stretch is.
@@ -268,6 +320,16 @@ pub struct PlanRequest {
     pub max_sac: Option<u8>,
 }
 
+/// Body of `POST /v1/plan/trace` and `POST /v1/plan/trace/gpx`.
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[schema(example = json!({"trace": [[10.342544, 44.052598], [10.342301, 44.052412], [10.341987, 44.052300]]}))]
+pub struct TraceRequest {
+    /// [longitude, latitude] of a line the hiker walked, in the direction walked: 2 to 5,000
+    /// points (one every ~25 m is plenty), at most 150 km long, in Italy.
+    #[schema(value_type = Vec<Vec<f64>>)]
+    pub trace: Vec<[f64; 2]>,
+}
+
 /// A planned route.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Planned {
@@ -315,6 +377,32 @@ fn check(request: &PlanRequest) -> Result<Asked, ApiError> {
     Ok(Asked { points, max_sac })
 }
 
+/// Checks a trace before anything else (400 whatever the routing engine's state).
+fn check_trace(request: &TraceRequest) -> Result<Vec<(f64, f64)>, ApiError> {
+    if request.trace.len() < 2 || request.trace.len() > MAX_TRACE_POINTS {
+        return Err(ApiError::bad_request(&format!(
+            "give a trace of 2 to {MAX_TRACE_POINTS} points"
+        )));
+    }
+    let served = |&[lon, lat]: &[f64; 2]| SERVED_LON.contains(&lon) && SERVED_LAT.contains(&lat);
+    if !request.trace.iter().all(served) {
+        return Err(ApiError::bad_request(
+            "the trace must be [longitude, latitude] points in Italy",
+        ));
+    }
+    let trace: Vec<(f64, f64)> = request.trace.iter().map(|&[lon, lat]| (lon, lat)).collect();
+    if cumulative(&trace)
+        .last()
+        .is_some_and(|&length| length > MAX_TRACE_M)
+    {
+        return Err(ApiError::bad_request(&format!(
+            "the trace must be at most {} km long",
+            MAX_TRACE_M / 1000.0
+        )));
+    }
+    Ok(trace)
+}
+
 /// Plans the checked route `asked` (a round trip when `round_trip`).
 async fn plan(
     routing: &Routing,
@@ -353,12 +441,39 @@ async fn plan(
         shared_back = Some(shared(&back));
         legs.push(back);
     }
+    planned(terrain, &legs, shared_back).await
+}
 
+/// Plans along the checked `trace`: the paths and roads it was walked on, in the same order.
+async fn plan_trace(
+    routing: &Routing,
+    terrain: &Terrain,
+    trace: &[(f64, f64)],
+) -> Result<Planned, ApiError> {
+    // No difficulty limit: it was walked
+    let leg = routing
+        .attributes(&Line::Walked(trace), NO_LIMIT_SAC)
+        .await?;
+    if leg.line.len() < 2 {
+        return Err(RoutingError::NoRoute(
+            "the trace could not be matched to paths and roads".to_owned(),
+        )
+        .into());
+    }
+    planned(terrain, &[leg], None).await
+}
+
+/// The planned route over `legs` in order, with its elevation.
+async fn planned(
+    terrain: &Terrain,
+    legs: &[Leg],
+    shared_back: Option<f64>,
+) -> Result<Planned, ApiError> {
     // One line; stretches shifted by the legs before them
     let mut line: Vec<(f64, f64)> = Vec::new();
     let mut grades: Vec<Graded> = Vec::new();
     let mut offset = 0.0;
-    for leg in &legs {
+    for leg in legs {
         line.extend(leg.line.iter().skip(usize::from(!line.is_empty())));
         for stretch in &leg.stretches {
             let (from_m, to_m) = (offset + stretch.from_m, offset + stretch.to_m);
@@ -493,6 +608,82 @@ pub async fn plan_gpx(
     crate::api::data_info(&pool).await?;
     let index = cache.get(&pool).await?;
     let planned = plan(&routing, &terrain, &asked, request.round_trip).await?;
+    crate::api::gpx_response(
+        "Planned route",
+        &planned.track,
+        &index.landmarks,
+        "aret-planned-route.gpx",
+    )
+}
+
+/// The answer's request for a plan along `trace`: its start and end, one way, no limit.
+fn traced_request(trace: &[(f64, f64)]) -> PlanRequest {
+    let ends = [trace.first(), trace.last()];
+    PlanRequest {
+        points: ends
+            .into_iter()
+            .flatten()
+            .map(|&(lon, lat)| [lon, lat])
+            .collect(),
+        round_trip: false,
+        max_sac: None,
+    }
+}
+
+/// `POST /v1/plan/trace`: a route along a line the hiker walked, on the paths and roads it was
+/// walked on, with the same detail as a tour. 422 when the trace matches no path or road.
+#[utoipa::path(post, path = "/v1/plan/trace", tag = "planning", request_body = TraceRequest,
+    description = "Plans a route along a walked line (e.g. a recorded hike, to repeat it): the \
+        trace is matched to the paths, tracks and roads it was walked on, in the same direction and \
+        loops included, with no difficulty limit. The answer is the same as `POST /v1/plan`'s; its \
+        `points` are the start and end of the trace.",
+    responses(
+        (status = 200, description = "The route with its detail card", body = PlanAnswer),
+        (status = 400, description = "Not 2 to 5,000 points, outside Italy, or longer than 150 km", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "The trace matches no path or road", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "Too many plans from this address (gateway)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Route planning unavailable", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
+pub async fn plan_trace_route(
+    State(pool): State<PgPool>,
+    State(cache): State<Arc<TourCache>>,
+    State(routing): State<Option<Arc<Routing>>>,
+    State(terrain): State<Arc<Terrain>>,
+    Json(request): Json<TraceRequest>,
+) -> Result<Json<PlanAnswer>, ApiError> {
+    let trace = check_trace(&request)?;
+    let routing = routing.ok_or_else(not_configured)?;
+    let mut data = crate::api::data_info(&pool).await?;
+    data.elevation =
+        Some("TINITALY/INGV, CC BY 4.0 (https://doi.org/10.13127/tinitaly/1.1)".to_owned());
+    let index = cache.get(&pool).await?;
+    let planned = plan_trace(&routing, &terrain, &trace).await?;
+    Ok(Json(PlanAnswer {
+        route: planned_route(&planned, &traced_request(&trace), &index.landmarks),
+        data,
+    }))
+}
+
+/// `POST /v1/plan/trace/gpx`: the same route along a trace as a GPX 1.1 download.
+#[utoipa::path(post, path = "/v1/plan/trace/gpx", tag = "planning", request_body = TraceRequest,
+    responses(
+        (status = 200, description = "GPX 1.1 file (attachment)", body = String, content_type = "application/gpx+xml"),
+        (status = 400, description = "Not 2 to 5,000 points, outside Italy, or longer than 150 km", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "The trace matches no path or road", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 503, description = "Route planning unavailable", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
+pub async fn plan_trace_gpx(
+    State(pool): State<PgPool>,
+    State(cache): State<Arc<TourCache>>,
+    State(routing): State<Option<Arc<Routing>>>,
+    State(terrain): State<Arc<Terrain>>,
+    Json(request): Json<TraceRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let trace = check_trace(&request)?;
+    let routing = routing.ok_or_else(not_configured)?;
+    crate::api::data_info(&pool).await?;
+    let index = cache.get(&pool).await?;
+    let planned = plan_trace(&routing, &terrain, &trace).await?;
     crate::api::gpx_response(
         "Planned route",
         &planned.track,
@@ -677,5 +868,101 @@ mod tests {
             Some(vec![5.0, 5.0, 5.0])
         );
         assert_eq!(fill_gaps(&[None, None]), None);
+    }
+
+    fn trace(points: &[[f64; 2]]) -> TraceRequest {
+        TraceRequest {
+            trace: points.to_vec(),
+        }
+    }
+
+    #[test]
+    fn checks_traces_before_anything_else() {
+        let near = [[10.342544, 44.052598], [10.3427, 44.0526]];
+        assert_eq!(
+            check_trace(&trace(&near)).ok(),
+            Some(vec![(10.342544, 44.052598), (10.3427, 44.0526)])
+        );
+        let refused = |points: &[[f64; 2]]| check_trace(&trace(points)).is_err();
+        assert!(refused(&near[..1]), "one point");
+        assert!(refused(&vec![near[0]; MAX_TRACE_POINTS + 1]), "too many");
+        assert!(
+            !refused(&vec![near[0]; MAX_TRACE_POINTS]),
+            "as many as allowed"
+        );
+        assert!(refused(&[near[0], [f64::NAN, 44.0]]), "not a number");
+        assert!(refused(&[near[0], [f64::INFINITY, 44.0]]), "infinite");
+        assert!(refused(&[[2.35, 48.85], [2.36, 48.85]]), "Paris");
+        assert!(refused(&[[44.05, 10.34], [44.05, 10.35]]), "latitude first");
+        // Milan to Rome and back: in Italy, but over 150 km
+        assert!(
+            refused(&[[9.19, 45.46], [12.49, 41.89], [9.19, 45.46]]),
+            "too long"
+        );
+    }
+
+    #[test]
+    fn matches_walked_points_and_follows_routed_shapes() {
+        let walked = [(10.342544, 44.052598), (10.3427, 44.0526)];
+        let request = attributes_request(&Line::Walked(&walked), NO_LIMIT_SAC);
+        assert_eq!(request["shape_match"], "map_snap");
+        assert_eq!(
+            request["shape"],
+            json!([{"lon": 10.342544, "lat": 44.052598}, {"lon": 10.3427, "lat": 44.0526}])
+        );
+        assert_eq!(
+            request["costing_options"]["pedestrian"]["max_hiking_difficulty"],
+            6
+        );
+        assert!(request.get("encoded_polyline").is_none());
+
+        let request = attributes_request(&Line::Routed("abc"), 3);
+        assert_eq!(request["shape_match"], "edge_walk");
+        assert_eq!(request["encoded_polyline"], "abc");
+        assert!(request.get("shape").is_none());
+        assert_eq!(
+            request["costing_options"]["pedestrian"]["max_hiking_difficulty"],
+            3
+        );
+    }
+
+    #[test]
+    fn reads_the_stretches_of_a_matched_line() {
+        // ~111 m north, then ~111 m more: a road, then a T3 path
+        let line = [(10.0, 44.0), (10.0, 44.001), (10.0, 44.002)];
+        let answer = json!({
+            "shape": encode(&line),
+            "edges": [
+                {"begin_shape_index": 0, "end_shape_index": 1, "use": "road", "way_id": 7},
+                {"begin_shape_index": 1, "end_shape_index": 2, "use": "path", "sac_scale": 3,
+                 "way_id": 8},
+                {"begin_shape_index": 2, "end_shape_index": 9, "way_id": 9},
+            ],
+        });
+        let leg = leg(answer["shape"].as_str().expect("shape"), &answer);
+        assert_eq!(leg.line.len(), 3);
+        let grades: Vec<(&str, i64)> = leg
+            .stretches
+            .iter()
+            .map(|s| (s.grade.as_str(), s.way_id))
+            .collect();
+        assert_eq!(
+            grades,
+            [("road", 7), ("T3", 8)],
+            "an index past the line is skipped"
+        );
+        assert!(
+            (leg.stretches[1].to_m - 222.4).abs() < 1.0,
+            "{:?}",
+            leg.stretches[1]
+        );
+    }
+
+    #[test]
+    fn a_traced_plan_answers_with_its_start_and_end() {
+        let request = traced_request(&[(10.0, 44.0), (10.1, 44.1), (10.0, 44.0)]);
+        assert_eq!(request.points, [[10.0, 44.0], [10.0, 44.0]]);
+        assert!(!request.round_trip);
+        assert_eq!(request.max_sac, None);
     }
 }
