@@ -6,7 +6,8 @@
 //!   (within 200 m) first, then routes nearby
 //! - `GET /v1/routes/{osm_id}`: one route with geometry and elevation profile
 //! - `GET /v1/routes/{osm_id}/gpx`: the route as GPX 1.1
-//! - `GET /v1/tours?to=<place id>`: ready-to-walk round trips to a place ([`crate::tours`])
+//! - `GET /v1/tours?to=<place id>`: ready-to-walk round trips to a place ([`crate::tours`]);
+//!   `&closest=true`: if none reaches it, those coming closest
 //! - `GET /v1/tours/detail?to=&from=`: one tour's detail card, numbers and data only ([`crate::detail`])
 //! - `GET /v1/tours/gpx?to=&from=`: one tour as GPX 1.1
 
@@ -453,6 +454,9 @@ pub struct ToursQuery {
     pub to: String,
     /// At most this many tours, 1–10 (default 6).
     pub limit: Option<usize>,
+    /// When no tour reaches the place: `true` lists the tours that come closest to it instead
+    /// (network points within 3 km), each with `approach_m` and `approach`; otherwise none.
+    pub closest: Option<bool>,
 }
 
 /// Query of `GET /v1/tours/detail` and `GET /v1/tours/gpx`: one tour, named by its place and start
@@ -472,7 +476,18 @@ struct FoundTours {
     place_name: String,
     index: std::sync::Arc<TourIndex>,
     tours: Vec<crate::tours::Tour>,
+    /// The tours reach the place (else they only come close, or there are none).
+    reaches: bool,
     data: DataInfo,
+}
+
+/// What to list when no tour reaches the place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenNoneReaches {
+    /// Nothing.
+    Nothing,
+    /// The tours coming closest to it ([`crate::tours::tours_near`]).
+    Closest,
 }
 
 /// At most this many tours to a place.
@@ -483,6 +498,7 @@ async fn find_tours(
     cache: &TourCache,
     to: &str,
     limit: usize,
+    when_none_reaches: WhenNoneReaches,
 ) -> Result<FoundTours, ApiError> {
     let data = data_info(pool).await?;
     let place: Option<PlaceTarget> =
@@ -495,7 +511,28 @@ async fn find_tours(
         return Err(ApiError::not_found("no such place"));
     };
     let index = cache.get(pool).await?;
-    let tours = crate::tours::tours(&index.network, &index.starts, (lon, lat), REACH_M, limit);
+    // Network searches take CPU for a while: off the async workers (2 on the server), so a slow
+    // search never holds up other requests
+    let searched = std::sync::Arc::clone(&index);
+    let (tours, reaches) = tokio::task::spawn_blocking(move || {
+        let (network, starts) = (&searched.network, &searched.starts);
+        let tours = crate::tours::tours(network, starts, (lon, lat), REACH_M, limit);
+        if !tours.is_empty() {
+            return (tours, true);
+        }
+        let near = match when_none_reaches {
+            WhenNoneReaches::Closest => {
+                crate::tours::tours_near(network, starts, (lon, lat), limit)
+            }
+            WhenNoneReaches::Nothing => tours,
+        };
+        (near, false)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "tour search failed");
+        ApiError::internal()
+    })?;
     Ok(FoundTours {
         place_name: name.clone().unwrap_or_else(|| "the place".to_owned()),
         place: TargetPlace {
@@ -507,8 +544,19 @@ async fn find_tours(
         },
         index,
         tours,
+        reaches,
         data,
     })
+}
+
+/// "<place> from <start>"; "Towards <place> from <start>" for a tour that doesn't reach the place
+/// (the app translates both). Also the GPX track's name.
+fn tour_title(tour: &crate::tours::Tour, place_name: &str) -> String {
+    let start = &tour.start.name;
+    match tour.approach {
+        Some(_) => format!("Towards {place_name} from {start}"),
+        None => format!("{place_name} from {start}"),
+    }
 }
 
 /// A tour's summary, as listed by `GET /v1/tours`.
@@ -534,7 +582,7 @@ fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> 
             Shape::OutAndBack => TourShape::OutAndBack,
             Shape::Loop => TourShape::Loop,
         },
-        title: format!("{place_name} from {}", tour.start.name),
+        title: tour_title(tour, place_name),
         start: TourStart {
             id: tour.start.id.clone(),
             name: tour.start.name.clone(),
@@ -558,6 +606,12 @@ fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> 
             kind: "MultiLineString".to_owned(),
             coordinates: lines,
         },
+        approach_m: tour.approach.map(|a| a.offset_m.round()),
+        approach: tour.approach.map(|a| PointOnTrack {
+            ele: a.ele.round(),
+            distance_m: a.distance_m.round(),
+            position: rounded(&[a.position])[0],
+        }),
     }
 }
 
@@ -567,7 +621,8 @@ fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> 
     description = "Ready-to-walk round trips to a place from car parks and villages, over marked \
         trails joined only where they really meet; quickest first.",
     responses(
-        (status = 200, description = "Quickest first; empty when no start reaches the place", body = ToursAnswer),
+        (status = 200, description = "Quickest first; empty when no start reaches the place (unless \
+            `closest=true`: then the tours coming closest, with `reaches: false`)", body = ToursAnswer),
         (status = 404, description = "No such place", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
@@ -577,7 +632,12 @@ pub async fn tours_to(
     Query(query): Query<ToursQuery>,
 ) -> Result<Json<ToursAnswer>, ApiError> {
     let limit = query.limit.unwrap_or(6).clamp(1, MAX_TOURS);
-    let found = find_tours(&pool, &cache, &query.to, limit).await?;
+    let when_none_reaches = if query.closest == Some(true) {
+        WhenNoneReaches::Closest
+    } else {
+        WhenNoneReaches::Nothing
+    };
+    let found = find_tours(&pool, &cache, &query.to, limit, when_none_reaches).await?;
     let tours: Vec<TourSummary> = found
         .tours
         .iter()
@@ -585,6 +645,7 @@ pub async fn tours_to(
         .collect();
     Ok(Json(ToursAnswer {
         place: found.place,
+        reaches: found.reaches,
         tours,
         data: found.data,
     }))
@@ -596,8 +657,9 @@ async fn find_tour(
     cache: &TourCache,
     query: &TourQuery,
 ) -> Result<(FoundTours, crate::tours::Tour), ApiError> {
-    // Tours are picked greedily, quickest first: the longest list contains every shorter one
-    let mut found = find_tours(pool, cache, &query.to, MAX_TOURS).await?;
+    // Tours are picked greedily, quickest first: the longest list contains every shorter one. A
+    // place no tour reaches has the tours coming closest (listed with `closest=true`)
+    let mut found = find_tours(pool, cache, &query.to, MAX_TOURS, WhenNoneReaches::Closest).await?;
     let position = found
         .tours
         .iter()
@@ -608,7 +670,8 @@ async fn find_tour(
 }
 
 /// `GET /v1/tours/detail?to=&from=`: everything a tour's detail card shows, only numbers and data
-/// (no generated text). The summary of the list plus [`track_card`].
+/// (no generated text). The summary of the list plus [`track_card`]. Also for the tours coming
+/// closest to a place no tour reaches.
 #[utoipa::path(get, path = "/v1/tours/detail", tag = "tours", params(TourQuery),
     responses(
         (status = 200, description = "The tour with its detail card", body = TourDetailAnswer),
@@ -718,7 +781,7 @@ pub async fn tour_gpx(
     Query(query): Query<TourQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (found, tour) = find_tour(&pool, &cache, &query).await?;
-    let title = format!("{} from {}", found.place_name, tour.start.name);
+    let title = tour_title(&tour, &found.place_name);
     let track = crate::detail::track(&tour);
     let file_name: String = format!("{}-{}", query.to, query.from)
         .chars()

@@ -270,7 +270,7 @@ needs a login** (`Authorization: Bearer <session JWT>`, 401 otherwise); every an
 | `GET /v1/routes?near=node/3140315349` (or `?lat=&lon=`, `&radius_m=`) | Routes that **reach** the place (≤ 200 m) first, then routes **nearby** (default 3 km, at most 10 km); each with length, ascent, descent, highest point, walking time, difficulty, `complete`, start point |
 | `GET /v1/routes/{osm_id}` | One route: all fields, GeoJSON geometry, elevation profiles |
 | `GET /v1/routes/{osm_id}/gpx` | The route as GPX 1.1 (one segment per line; gaps stay gaps), with the OpenStreetMap credit |
-| `GET /v1/tours?to=<place id>&limit=` | **Ready-to-walk tours**: round trips from a car park or village to the place and back, quickest first (below) |
+| `GET /v1/tours?to=<place id>&limit=&closest=` | **Ready-to-walk tours**: round trips from a car park or village to the place and back, quickest first; with `closest=true`, those coming closest when none reaches it (below) |
 | `GET /v1/tours/detail?to=<place id>&from=<start id>` | One tour's **detail card** (below) |
 | `GET /v1/tours/gpx?to=<place id>&from=<start id>` | The tour as GPX 1.1: one track with elevations, the places passed as waypoints, the credits |
 
@@ -298,6 +298,12 @@ What a hiker wants after searching "Monte Sagro": a few complete outings, not th
   way, "unknown" if any stretch is unknown. Up to 6 tours from starts at least 1 km apart.
 - **Answer:** `id` (`<place>~<start>`), title, `shape` (`loop`/`out_and_back`), `start` (id, name, kind,
   position, elevation), `via_up`/`via_down` (route labels), totals, and `geometry` (just the walked part).
+- **A place no tour reaches** (more than 200 m from every marked trail, or on a trail joined to no start):
+  `reaches: false`. With `closest=true` the answer lists the tours to the network points closest to it
+  instead: up to 3 points within 3 km (straight line), at least 500 m apart, closest first; same ranking
+  and limits. Each tour then has `approach_m` (straight-line metres from its closest point to the place)
+  and `approach` (`{ele, distance_m, position}` of that point). No viewshed: nothing claims the place is
+  visible. Without `closest`, older clients get the empty list as before. The detail and GPX work for them too.
 - **Detail card** (`/v1/tours/detail`): everything the app's tour card shows, so the app computes nothing.
   **Only numbers and data** (OpenStreetMap, TINITALY), no generated text: the summary above plus
   `profile.samples` every 50 m as `[distance_m, ele, lon, lat]` (**the position lets the app move a marker
