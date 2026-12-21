@@ -587,3 +587,52 @@ async fn planning_takes_2_to_8_points_checked_before_anything_else() {
         assert_eq!(response.status(), expected, "{count} points");
     }
 }
+
+#[tokio::test]
+async fn planning_along_a_trace_checks_it_before_anything_else() {
+    // Checked before the routing engine and the database: no Valhalla, a pool that never connects
+    let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").expect("lazy pool");
+    let point = "[10.34,44.05]";
+    for (path, body, expected) in [
+        ("/v1/plan/trace", point.to_owned(), StatusCode::BAD_REQUEST),
+        (
+            "/v1/plan/trace",
+            vec![point; 5001].join(","),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "/v1/plan/trace/gpx",
+            "[2.35,48.85],[2.36,48.85]".to_owned(),
+            StatusCode::BAD_REQUEST,
+        ),
+        // Fine, but no routing engine in tests
+        (
+            "/v1/plan/trace",
+            vec![point; 5000].join(","),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "/v1/plan/trace/gpx",
+            [point; 2].join(","),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+    ] {
+        let (router, login) = logged_in(&pool);
+        let response = router
+            .oneshot(
+                Request::post(path)
+                    .header("content-type", "application/json")
+                    .header(AUTHORIZATION, login)
+                    .body(Body::from(format!(r#"{{"trace":[{body}]}}"#)))
+                    .expect("valid request"),
+            )
+            .await
+            .expect("router never fails");
+        assert_eq!(
+            response.status(),
+            expected,
+            "{path} {}",
+            &body[..body.len().min(40)]
+        );
+    }
+}

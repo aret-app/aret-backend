@@ -128,6 +128,8 @@ impl AppState {
         api::tour_gpx,
         plan::plan_route,
         plan::plan_gpx,
+        plan::plan_trace_route,
+        plan::plan_trace_gpx,
         maps::tile,
     ),
     components(schemas(aret_common::error::ProblemDetails, maps::Tileset)),
@@ -147,6 +149,8 @@ pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
         .route("/v1/tours", get(api::tours_to))
         .route("/v1/plan", post(plan::plan_route))
         .route("/v1/plan/gpx", post(plan::plan_gpx))
+        .route("/v1/plan/trace", post(plan::plan_trace_route))
+        .route("/v1/plan/trace/gpx", post(plan::plan_trace_gpx))
         .route("/v1/tours/detail", get(api::tour_detail))
         .route("/v1/tours/gpx", get(api::tour_gpx))
         .route("/v1/maps/{tileset}/{z}/{x}/{y}", get(maps::tile))

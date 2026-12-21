@@ -423,7 +423,7 @@ pub struct TourDetailAnswer {
 /// A planned route.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct PlannedRoute {
-    /// The points asked for.
+    /// The points asked for; along a trace, its start and end.
     #[schema(value_type = Vec<Vec<f64>>)]
     pub points: Vec<Position>,
     /// Back to the start.
