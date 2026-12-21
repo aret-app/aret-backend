@@ -320,6 +320,9 @@ async fn a_place_no_tour_reaches_has_the_tours_coming_closest_on_request() {
     for tour in tours {
         let approach_m = tour["approach_m"].as_f64().expect("approach_m");
         assert!((700.0..=3_000.0).contains(&approach_m), "{approach_m}");
+        // Never titled as if it reached the summit
+        let title = tour["title"].as_str().unwrap_or_default();
+        assert!(title.starts_with("Towards Pania Secca from "), "{title}");
         let approach = &tour["approach"];
         assert_eq!(approach["position"].as_array().map(Vec::len), Some(2));
         assert!(approach["distance_m"].as_f64() <= tour["length_m"].as_f64());
@@ -338,7 +341,17 @@ async fn a_place_no_tour_reaches_has_the_tours_coming_closest_on_request() {
         assert_eq!(status, StatusCode::OK, "{from}");
         assert_eq!(detail["tour"]["approach_m"], tour["approach_m"]);
         assert_eq!(detail["tour"]["approach"], tour["approach"]);
+        assert_eq!(detail["tour"]["title"], tour["title"]);
     }
+    let from = tours[0]["start"]["id"].as_str().expect("a start");
+    let (status, gpx) = get(&db.pool, &format!("/v1/tours/gpx?to={secca}&from={from}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let gpx = String::from_utf8(gpx).expect("UTF-8");
+    let named = format!(
+        "<name>{}</name>",
+        tours[0]["title"].as_str().unwrap_or_default()
+    );
+    assert!(gpx.contains(&named), "the track is named as the tour");
 
     // A place tours reach answers as before, closest asked or not
     let (_, before) = get_json(&db.pool, "/v1/tours?to=node/3140315349").await;

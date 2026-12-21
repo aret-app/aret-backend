@@ -3181,7 +3181,7 @@
           },
           "title": {
             "type": "string",
-            "description": "\"<place> from <start>\"."
+            "description": "\"<place> from <start>\"; \"Towards <place> from <start>\" when it doesn't reach the place."
           },
           "start": {
             "$ref": "#/components/schemas/TourStart",

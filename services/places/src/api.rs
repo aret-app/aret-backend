@@ -511,11 +511,28 @@ async fn find_tours(
         return Err(ApiError::not_found("no such place"));
     };
     let index = cache.get(pool).await?;
-    let mut tours = crate::tours::tours(&index.network, &index.starts, (lon, lat), REACH_M, limit);
-    let reaches = !tours.is_empty();
-    if !reaches && when_none_reaches == WhenNoneReaches::Closest {
-        tours = crate::tours::tours_near(&index.network, &index.starts, (lon, lat), limit);
-    }
+    // Network searches take CPU for a while: off the async workers (2 on the server), so a slow
+    // search never holds up other requests
+    let searched = std::sync::Arc::clone(&index);
+    let (tours, reaches) = tokio::task::spawn_blocking(move || {
+        let (network, starts) = (&searched.network, &searched.starts);
+        let tours = crate::tours::tours(network, starts, (lon, lat), REACH_M, limit);
+        if !tours.is_empty() {
+            return (tours, true);
+        }
+        let near = match when_none_reaches {
+            WhenNoneReaches::Closest => {
+                crate::tours::tours_near(network, starts, (lon, lat), limit)
+            }
+            WhenNoneReaches::Nothing => tours,
+        };
+        (near, false)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, "tour search failed");
+        ApiError::internal()
+    })?;
     Ok(FoundTours {
         place_name: name.clone().unwrap_or_else(|| "the place".to_owned()),
         place: TargetPlace {
@@ -530,6 +547,16 @@ async fn find_tours(
         reaches,
         data,
     })
+}
+
+/// "<place> from <start>"; "Towards <place> from <start>" for a tour that doesn't reach the place
+/// (the app translates both). Also the GPX track's name.
+fn tour_title(tour: &crate::tours::Tour, place_name: &str) -> String {
+    let start = &tour.start.name;
+    match tour.approach {
+        Some(_) => format!("Towards {place_name} from {start}"),
+        None => format!("{place_name} from {start}"),
+    }
 }
 
 /// A tour's summary, as listed by `GET /v1/tours`.
@@ -555,7 +582,7 @@ fn tour_summary(tour: &crate::tours::Tour, place_id: &str, place_name: &str) -> 
             Shape::OutAndBack => TourShape::OutAndBack,
             Shape::Loop => TourShape::Loop,
         },
-        title: format!("{place_name} from {}", tour.start.name),
+        title: tour_title(tour, place_name),
         start: TourStart {
             id: tour.start.id.clone(),
             name: tour.start.name.clone(),
@@ -754,7 +781,7 @@ pub async fn tour_gpx(
     Query(query): Query<TourQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (found, tour) = find_tour(&pool, &cache, &query).await?;
-    let title = format!("{} from {}", found.place_name, tour.start.name);
+    let title = tour_title(&tour, &found.place_name);
     let track = crate::detail::track(&tour);
     let file_name: String = format!("{}-{}", query.to, query.from)
         .chars()

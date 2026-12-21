@@ -270,7 +270,7 @@ pub struct TourSummary {
     pub id: String,
     /// Loop or out-and-back.
     pub shape: TourShape,
-    /// "<place> from <start>".
+    /// "<place> from <start>"; "Towards <place> from <start>" when it doesn't reach the place.
     pub title: String,
     /// Where it starts and ends.
     pub start: TourStart,
