@@ -565,11 +565,20 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          {
+            "name": "closest",
+            "in": "query",
+            "description": "When no tour reaches the place: `true` lists the tours that come closest to it instead\n(network points within 3 km), each with `approach_m` and `approach`; otherwise none.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Quickest first; empty when no start reaches the place",
+            "description": "Quickest first; empty when no start reaches the place (unless `closest=true`: then the tours coming closest, with `reaches: false`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -606,7 +615,7 @@
         "tags": [
           "tours"
         ],
-        "summary": "`GET /v1/tours/detail?to=&from=`: everything a tour's detail card shows, only numbers and data\n(no generated text). The summary of the list plus [`track_card`].",
+        "summary": "`GET /v1/tours/detail?to=&from=`: everything a tour's detail card shows, only numbers and data\n(no generated text). The summary of the list plus [`track_card`]. Also for the tours coming\nclosest to a place no tour reaches.",
         "operationId": "tour_detail",
         "parameters": [
           {
@@ -3172,7 +3181,7 @@
           },
           "title": {
             "type": "string",
-            "description": "\"<place> from <start>\"."
+            "description": "\"<place> from <start>\"; \"Towards <place> from <start>\" when it doesn't reach the place."
           },
           "start": {
             "$ref": "#/components/schemas/TourStart",
@@ -3233,6 +3242,25 @@
           "geometry": {
             "$ref": "#/components/schemas/MultiLineString",
             "description": "The walked lines (one for out-and-back, two for a loop)."
+          },
+          "approach_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Only for a tour that doesn't reach the place (`reaches: false`): straight-line metres from\nits closest point to the place. No claim that the place can be seen from there."
+          },
+          "approach": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PointOnTrack",
+                "description": "That closest point (on the way out, for an out-and-back)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -3241,6 +3269,7 @@
         "description": "`GET /v1/tours`.",
         "required": [
           "place",
+          "reaches",
           "tours",
           "data"
         ],
@@ -3248,6 +3277,10 @@
           "place": {
             "$ref": "#/components/schemas/TargetPlace",
             "description": "The place."
+          },
+          "reaches": {
+            "type": "boolean",
+            "description": "`true`: the tours reach the place. `false`: none does; `tours` are then the ones coming\nclosest to it if asked with `closest=true` (each with `approach_m`), else empty."
           },
           "tours": {
             "type": "array",
