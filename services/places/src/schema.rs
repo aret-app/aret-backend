@@ -48,6 +48,31 @@ pub struct MultiLineString {
     pub coordinates: Vec<Vec<Position>>,
 }
 
+/// Where a place is, from OpenStreetMap's administrative boundaries (Italy only). Each part is
+/// absent when unknown, e.g. Valle d'Aosta has no province.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct PlaceArea {
+    /// Comune, e.g. `Stazzema`.
+    pub comune: Option<String>,
+    /// Province or metropolitan city, e.g. `Lucca`.
+    pub province: Option<String>,
+    /// The province's two-letter code, e.g. `LU`.
+    pub province_code: Option<String>,
+    /// Region, e.g. `Toscana`.
+    pub region: Option<String>,
+}
+
+impl PlaceArea {
+    /// The area, or `None` when no part of it is known (outside Italy, or an older catalogue).
+    pub fn known(self) -> Option<Self> {
+        let known = self.comune.is_some()
+            || self.province.is_some()
+            || self.province_code.is_some()
+            || self.region.is_some();
+        known.then_some(self)
+    }
+}
+
 /// A place found by name.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct PlaceHit {
@@ -65,6 +90,8 @@ pub struct PlaceHit {
     /// Where it is.
     #[schema(value_type = Vec<f64>, example = json!([10.324105, 44.034456]))]
     pub position: Position,
+    /// Comune, province and region: tells same-named places apart.
+    pub area: Option<PlaceArea>,
     /// Match quality (higher is better).
     pub score: f64,
 }
@@ -152,6 +179,9 @@ pub struct NearPlace {
     /// Where.
     #[schema(value_type = Vec<f64>, example = json!([10.324105, 44.034456]))]
     pub position: Position,
+    /// Its comune, province and region.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<PlaceArea>,
 }
 
 /// `GET /v1/routes`.
@@ -225,6 +255,8 @@ pub struct TargetPlace {
     /// Where.
     #[schema(value_type = Vec<f64>, example = json!([10.324105, 44.034456]))]
     pub position: Position,
+    /// Comune, province and region.
+    pub area: Option<PlaceArea>,
 }
 
 /// Where a tour starts.

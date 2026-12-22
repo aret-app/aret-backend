@@ -24,10 +24,10 @@ use time::OffsetDateTime;
 use utoipa::IntoParams;
 
 use crate::schema::{
-    DataInfo, GradedStretch, MultiLineString, NearPlace, NearbyRoute, PlaceHit, PlacePassed,
-    PlacesAnswer, PointOnTrack, Profile, Relation, RouteDetail, RouteDetailAnswer, RouteSummary,
-    RoutesNearAnswer, Slope, StartKind, TargetPlace, TourDetail, TourDetailAnswer, TourShape,
-    TourStart, TourSummary, ToursAnswer, TrackCard,
+    DataInfo, GradedStretch, MultiLineString, NearPlace, NearbyRoute, PlaceArea, PlaceHit,
+    PlacePassed, PlacesAnswer, PointOnTrack, Profile, Relation, RouteDetail, RouteDetailAnswer,
+    RouteSummary, RoutesNearAnswer, Slope, StartKind, TargetPlace, TourDetail, TourDetailAnswer,
+    TourShape, TourStart, TourSummary, ToursAnswer, TrackCard,
 };
 
 /// A route counts as reaching a place within this distance.
@@ -70,7 +70,8 @@ fn database_error(error: sqlx::Error) -> ApiError {
     ApiError::internal()
 }
 
-/// A place found by name: id, kind, type, name, elevation, longitude, latitude, score.
+/// A place found by name: id, kind, type, name, elevation, longitude, latitude, score, and its
+/// area's columns.
 type PlaceRow = (
     String,
     String,
@@ -80,7 +81,27 @@ type PlaceRow = (
     f64,
     f64,
     f64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
 );
+
+/// A place's `comune, province, province_code, region` columns as its area.
+fn area(
+    comune: Option<String>,
+    province: Option<String>,
+    province_code: Option<String>,
+    region: Option<String>,
+) -> Option<PlaceArea> {
+    PlaceArea {
+        comune,
+        province,
+        province_code,
+        region,
+    }
+    .known()
+}
 
 /// Query of `GET /v1/places`.
 #[derive(Debug, Deserialize, IntoParams)]
@@ -95,7 +116,8 @@ pub struct PlaceQuery {
 /// `GET /v1/places?q=`.
 #[utoipa::path(get, path = "/v1/places", tag = "places", params(PlaceQuery),
     description = "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; \
-        peaks, passes and huts before villages. No water points.",
+        peaks, passes and huts before villages; a comune, province, province code or region among \
+        the words (\"Monte Croce LU\") ranks the places there higher. No water points.",
     responses(
         (status = 200, description = "Best matches first", body = PlacesAnswer),
         (status = 400, description = "q must be 2 to 100 characters", body = ProblemDetails, content_type = "application/problem+json"),
@@ -113,7 +135,9 @@ pub async fn search_places(
     let data = data_info(&pool).await?;
 
     // Similarity of the whole name, or of the words typed within the name; exact and prefix
-    // matches first; among similar matches, peaks, passes and huts before villages
+    // matches first; among similar matches, peaks, passes and huts before villages, and places
+    // whose comune, province, province code or region is a word of the query ("Monte Croce LU",
+    // "monte croce toscana") before the others
     let rows: Vec<PlaceRow> = sqlx::query_as(
         "WITH q AS (SELECT search_text($1) AS t) \
          SELECT id, kind, type, name, ele, ST_X(geom), ST_Y(geom), \
@@ -123,7 +147,12 @@ pub async fn search_places(
             + CASE WHEN search_text(name) = q.t THEN 1.0 \
                    WHEN search_text(name) LIKE q.t || '%' THEN 0.3 ELSE 0 END \
             + CASE kind WHEN 'peak' THEN 0.10 WHEN 'pass' THEN 0.08 WHEN 'hut' THEN 0.08 \
-                        WHEN 'settlement' THEN 0.05 ELSE 0 END AS score \
+                        WHEN 'settlement' THEN 0.05 ELSE 0 END \
+            + CASE WHEN ' ' || q.t || ' ' LIKE ANY (ARRAY[ \
+                   '% ' || search_text(comune) || ' %', '% ' || search_text(province) || ' %', \
+                   '% ' || lower(province_code) || ' %', '% ' || search_text(region) || ' %']) \
+                   THEN 0.2 ELSE 0 END AS score, \
+            comune, province, province_code, region \
          FROM places, q \
          WHERE searchable AND (search_text(name) % q.t OR q.t <% search_text(name) \
                                OR search_text(alt_name) % q.t OR q.t <% search_text(alt_name)) \
@@ -139,14 +168,17 @@ pub async fn search_places(
     let places: Vec<PlaceHit> = rows
         .into_iter()
         .map(
-            |(id, kind, place_type, name, ele, lon, lat, score)| PlaceHit {
-                id,
-                kind,
-                place_type,
-                name,
-                ele,
-                position: [lon, lat],
-                score: (score * 1000.0).round() / 1000.0,
+            |(id, kind, place_type, name, ele, lon, lat, score, comune, province, code, region)| {
+                PlaceHit {
+                    id,
+                    kind,
+                    place_type,
+                    name,
+                    ele,
+                    position: [lon, lat],
+                    area: area(comune, province, code, region),
+                    score: (score * 1000.0).round() / 1000.0,
+                }
             },
         )
         .collect();
@@ -220,14 +252,12 @@ pub async fn routes_near(
         .clamp(REACH_M, MAX_RADIUS_M);
     let (point, place) = match (&query.near, query.lat, query.lon) {
         (Some(id), _, _) => {
-            let row: Option<(f64, f64, Option<String>, String)> = sqlx::query_as(
-                "SELECT ST_X(geom), ST_Y(geom), name, kind FROM places WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_optional(&pool)
-            .await
-            .map_err(database_error)?;
-            let Some((lon, lat, name, kind)) = row else {
+            let row: Option<PlaceTarget> = sqlx::query_as(PLACE_TARGET)
+                .bind(id)
+                .fetch_optional(&pool)
+                .await
+                .map_err(database_error)?;
+            let Some((lon, lat, name, kind, _, comune, province, code, region)) = row else {
                 return Err(ApiError::not_found("no such place"));
             };
             (
@@ -237,6 +267,7 @@ pub async fn routes_near(
                     name,
                     kind: Some(kind),
                     position: [lon, lat],
+                    area: area(comune, province, code, region),
                 },
             )
         }
@@ -250,6 +281,7 @@ pub async fn routes_near(
                     name: None,
                     kind: None,
                     position: [lon, lat],
+                    area: None,
                 },
             )
         }
@@ -501,13 +533,12 @@ async fn find_tours(
     when_none_reaches: WhenNoneReaches,
 ) -> Result<FoundTours, ApiError> {
     let data = data_info(pool).await?;
-    let place: Option<PlaceTarget> =
-        sqlx::query_as("SELECT ST_X(geom), ST_Y(geom), name, kind, ele FROM places WHERE id = $1")
-            .bind(to)
-            .fetch_optional(pool)
-            .await
-            .map_err(database_error)?;
-    let Some((lon, lat, name, kind, ele)) = place else {
+    let place: Option<PlaceTarget> = sqlx::query_as(PLACE_TARGET)
+        .bind(to)
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)?;
+    let Some((lon, lat, name, kind, ele, comune, province, code, region)) = place else {
         return Err(ApiError::not_found("no such place"));
     };
     let index = cache.get(pool).await?;
@@ -541,6 +572,7 @@ async fn find_tours(
             kind,
             ele,
             position: [lon, lat],
+            area: area(comune, province, code, region),
         },
         index,
         tours,
@@ -867,8 +899,23 @@ pub(crate) fn gpx_response(
     ))
 }
 
-/// longitude, latitude, name, kind, elevation of the place a tour goes to.
-type PlaceTarget = (f64, f64, Option<String>, String, Option<f64>);
+/// longitude, latitude, name, kind, elevation of a place by id, and its area's columns
+/// ([`PLACE_TARGET`]).
+type PlaceTarget = (
+    f64,
+    f64,
+    Option<String>,
+    String,
+    Option<f64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// One place by id (`$1`), as a [`PlaceTarget`].
+const PLACE_TARGET: &str = "SELECT ST_X(geom), ST_Y(geom), name, kind, ele, comune, province, \
+    province_code, region FROM places WHERE id = $1";
 
 fn rounded(line: &[(f64, f64)]) -> Vec<[f64; 2]> {
     let round = |v: f64| (v * 1e6).round() / 1e6;

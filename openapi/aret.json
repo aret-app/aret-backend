@@ -169,7 +169,7 @@
           "places"
         ],
         "summary": "`GET /v1/places?q=`.",
-        "description": "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; peaks, passes and huts before villages. No water points.",
+        "description": "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; peaks, passes and huts before villages; a comune, province, province code or region among the words (\"Monte Croce LU\") ranks the places there higher. No water points.",
         "operationId": "search_places",
         "parameters": [
           {
@@ -1916,6 +1916,17 @@
               10.324105,
               44.034456
             ]
+          },
+          "area": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaceArea",
+                "description": "Its comune, province and region."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -1972,6 +1983,40 @@
           }
         }
       },
+      "PlaceArea": {
+        "type": "object",
+        "description": "Where a place is, from OpenStreetMap's administrative boundaries (Italy only). Each part is\nabsent when unknown, e.g. Valle d'Aosta has no province.",
+        "properties": {
+          "comune": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Comune, e.g. `Stazzema`."
+          },
+          "province": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Province or metropolitan city, e.g. `Lucca`."
+          },
+          "province_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The province's two-letter code, e.g. `LU`."
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Region, e.g. `Toscana`."
+          }
+        }
+      },
       "PlaceHit": {
         "type": "object",
         "description": "A place found by name.",
@@ -2020,6 +2065,17 @@
             "example": [
               10.324105,
               44.034456
+            ]
+          },
+          "area": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaceArea",
+                "description": "Comune, province and region: tells same-named places apart."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "score": {
@@ -3173,6 +3229,17 @@
             "example": [
               10.324105,
               44.034456
+            ]
+          },
+          "area": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PlaceArea",
+                "description": "Comune, province and region."
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }
