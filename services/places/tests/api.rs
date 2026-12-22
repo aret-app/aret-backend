@@ -113,6 +113,16 @@ async fn finds_places_despite_typos_case_and_accents() {
     assert_eq!(exact["places"][0]["id"], "node/3140315349");
     assert_eq!(exact["data"]["attribution"], "© OpenStreetMap contributors");
     assert_eq!(exact["data"]["license"], "ODbL-1.0");
+    assert_eq!(
+        exact["places"][0]["area"],
+        serde_json::json!({
+            "comune": "Stazzema",
+            "province": "Lucca",
+            "province_code": "LU",
+            "region": "Toscana",
+        }),
+        "where it is, to tell same-named places apart"
+    );
 
     // A typo and capitals
     let (_, typo) = get_json(&db.pool, "/v1/places?q=PANIA%20DELA%20CROCE").await;
@@ -142,11 +152,60 @@ async fn finds_places_despite_typos_case_and_accents() {
 }
 
 #[tokio::test]
+async fn a_comune_province_or_region_in_the_query_ranks_the_places_there_first() {
+    let Some(db) = loaded_db().await else { return };
+    // The fixture is all in Lucca, Toscana: move Pania Verde to La Spezia, Liguria
+    sqlx::query(
+        "UPDATE places SET comune = 'Levanto', province = 'La Spezia', \
+            province_code = 'SP', region = 'Liguria' WHERE name = 'Pania Verde'",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("update");
+    let (_, plain) = get_json(&db.pool, "/v1/places?q=pania").await;
+    assert_ne!(names(&plain)[0], "Pania Verde");
+    for query in ["pania%20liguria", "pania%20SP", "pania%20LEVANT%C3%92"] {
+        // Area words count towards the name match too: a long comune can push it below the
+        // threshold, so this works with a few words of area
+        let (_, ranked) = get_json(&db.pool, &format!("/v1/places?q={query}")).await;
+        assert_eq!(names(&ranked)[0], "Pania Verde", "{query}");
+        assert_eq!(ranked["places"][0]["area"]["province_code"], "SP");
+    }
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn an_older_catalogue_without_areas_loads_with_none() {
+    let Some(db) = TestDb::try_create(&aret_places::db::MIGRATOR).await else {
+        return;
+    };
+    let older =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/catalogue-without-areas");
+    assert_eq!(
+        catalogue::update(&db.pool, &older).await.expect("load"),
+        Update::Loaded(32, 81)
+    );
+    let (status, body) = get_json(&db.pool, "/v1/places?q=Pania%20della%20Croce").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(names(&body)[0], "Pania della Croce");
+    assert_eq!(body["places"][0]["area"], Value::Null);
+    let (_, near) = get_json(&db.pool, "/v1/routes?near=node/3140315349").await;
+    assert!(near["place"].get("area").is_none(), "{}", near["place"]);
+
+    // The next catalogue brings the areas
+    catalogue::update(&db.pool, &fixture()).await.expect("load");
+    let (_, body) = get_json(&db.pool, "/v1/places?q=Pania%20della%20Croce").await;
+    assert_eq!(body["places"][0]["area"]["comune"], "Stazzema");
+    db.drop_database().await;
+}
+
+#[tokio::test]
 async fn routes_that_reach_a_summit_come_first() {
     let Some(db) = loaded_db().await else { return };
     let (status, body) = get_json(&db.pool, "/v1/routes?near=node/3140315349").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["place"]["name"], "Pania della Croce");
+    assert_eq!(body["place"]["area"]["province_code"], "LU");
     let routes = body["routes"].as_array().expect("routes");
     assert!(!routes.is_empty());
     assert_eq!(routes[0]["relation"], "reaches");
@@ -258,6 +317,7 @@ async fn tours_start_at_car_parks_or_villages_and_go_up_and_back() {
     let (status, body) = get_json(&db.pool, "/v1/tours?to=node/3140315349").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["place"]["name"], "Pania della Croce");
+    assert_eq!(body["place"]["area"]["region"], "Toscana");
     assert_eq!(body["data"]["license"], "ODbL-1.0");
     let tours = body["tours"].as_array().expect("tours");
     assert!(
@@ -375,6 +435,7 @@ async fn a_tour_detail_has_a_profile_to_hover_and_a_gpx() {
     let (status, body) = get_json(&db.pool, &uri).await;
     assert_eq!(status, StatusCode::OK);
     let tour = &body["tour"];
+    assert_eq!(body["place"]["area"]["comune"], "Stazzema");
     // The same tour as in the list
     for key in ["id", "title", "length_m", "duration_min", "geometry"] {
         assert_eq!(tour[key], first[key], "{key}");

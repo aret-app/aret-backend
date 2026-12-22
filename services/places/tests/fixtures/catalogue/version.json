@@ -19,8 +19,8 @@
     "places": {
       "path": "places.geojson.gz",
       "count": 81,
-      "bytes": 3137,
-      "sha256": "3556d7ae1619e8d020782cd13036de8a54e155e1849e39e06c3bc479a8d3d7d3"
+      "bytes": 3250,
+      "sha256": "2302b14d67c732196e8ad1e83e5e772a53077a582b1c0391ea5e34737f5b020b"
     }
   }
 }

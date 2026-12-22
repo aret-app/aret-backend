@@ -7,6 +7,9 @@
 //! see either the old catalogue or the new one, never half of it. A failed update leaves the old
 //! catalogue in place.
 //!
+//! Catalogues built before aret-maps added each place's comune, province and region load too: those
+//! columns stay NULL.
+//!
 //! **Water points (springs, drinking water) are not loaded:** Aret doesn't tell hikers where to
 //! find drinkable water, so it can't be blamed for a dry or unsafe source.
 
@@ -213,10 +216,11 @@ async fn load(
     for batch in places.chunks(BATCH * 8) {
         sqlx::query(
             "INSERT INTO places (id, kind, type, name, alt_name, searchable, ele, ele_source, operator, \
-                capacity, geom) \
+                capacity, comune, province, province_code, region, geom) \
              SELECT f->>'id', p->>'kind', p->>'type', p->>'name', p->>'alt_name', \
                 (p->>'searchable')::boolean, (p->>'ele')::double precision, p->>'ele_source', \
-                p->>'operator', p->>'capacity', \
+                p->>'operator', p->>'capacity', p->>'comune', p->>'province', p->>'province_code', \
+                p->>'region', \
                 ST_SetSRID(ST_GeomFromGeoJSON(f->'geometry'), 4326) \
              FROM jsonb_array_elements($1::jsonb) AS f, LATERAL (SELECT f->'properties' AS p) AS props \
              WHERE p->>'kind' IS DISTINCT FROM 'water'",
