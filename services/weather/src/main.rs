@@ -1,14 +1,15 @@
 //! weather-svc binary: configuration, the radar and forecast fetchers, then serve (see the library
 //! docs).
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use aret_common::config::ServiceConfig;
 use aret_common::{server, telemetry};
 use aret_weather::alerts::{self, AlertSource};
-use aret_weather::budget::{self, CallBudget};
+use aret_weather::budget::{self, CallBudget, Calls};
+use aret_weather::cache::{ForecastCache, Source};
 use aret_weather::demo;
-use aret_weather::forecast::{self, Calls, ForecastSource};
+use aret_weather::forecast::{self, ForecastSource};
 use aret_weather::radar::{self, RadarSource};
 use aret_weather::region::{self, Region};
 use aret_weather::store::{self, Store};
@@ -37,17 +38,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     server::exit_if_health_check(&config).await;
     let region: Region = from_env(region::REGION_ENV, Region::default())?;
     // Kratos's public keys check the session JWT on every call (ARET_JWKS_PATH, ARET_JWT_ISSUER)
-    let verifier = std::sync::Arc::new(aret_auth::JwtVerifier::try_from_env()?);
+    let verifier = Arc::new(aret_auth::JwtVerifier::try_from_env()?);
     let demo_on = std::env::var(demo::DEMO_ENV)
         .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "yes"));
     if demo_on {
         // Made-up weather: nothing fetched, nothing saved, every credit says DEMO
         let state = aret_weather::AppState::demo(region);
-        tokio::spawn(demo::run(
-            region,
-            std::sync::Arc::clone(&state.radar),
-            std::sync::Arc::clone(&state.forecast),
-        ));
+        tokio::spawn(demo::run(region, Arc::clone(&state.radar)));
         let app = server::base_router(&config).merge(aret_weather::router(state, verifier));
         server::serve(app, &config).await?;
         return Ok(());
@@ -56,53 +53,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var(radar::RADAR_ENV).unwrap_or_else(|_| radar::DEFAULT_RADAR.to_owned());
     let forecast_url = std::env::var(forecast::FORECAST_ENV)
         .unwrap_or_else(|_| forecast::DEFAULT_FORECAST.to_owned());
-    let refresh_hours: u64 = from_env(
-        forecast::REFRESH_ENV,
-        forecast::DEFAULT_REFRESH.as_secs() / 3600,
-    )?;
-    if !(1..=24).contains(&refresh_hours) {
-        return Err(format!("{}: 1 to 24 hours", forecast::REFRESH_ENV).into());
-    }
-    let refresh = Duration::from_secs(refresh_hours * 3600);
     let daily_calls: u32 = from_env(budget::DAILY_CALLS_ENV, budget::DEFAULT_DAILY_CALLS)?;
+    if daily_calls > budget::MAX_DAILY_CALLS {
+        tracing::warn!(
+            daily_calls,
+            used = budget::MAX_DAILY_CALLS,
+            "{} above Open-Meteo's free limit: lowered",
+            budget::DAILY_CALLS_ENV
+        );
+    }
     let store = match std::env::var(store::DATA_DIR_ENV) {
         Ok(dir) => Some(Store::try_new(std::path::Path::new(&dir))?),
         Err(_) => None,
     };
     let spent = match &store {
         Some(store) => store.load_calls().await,
-        None => Vec::new(),
+        None => budget::Ledger::default(),
     };
     tracing::info!(
         ?region,
         radar = %radar_url,
         forecast = %forecast_url,
-        refresh_hours,
-        daily_calls,
+        daily_calls = daily_calls.min(budget::MAX_DAILY_CALLS),
         on_disk = store.is_some(),
         "weather sources"
     );
 
-    // Serve at once; the radar list is empty and forecasts answer 503 until the first fetch
-    let state = aret_weather::AppState::new(region, refresh);
+    // Serve at once; the radar list is empty until the first fetch, forecasts are fetched on demand
+    let forecasts = Arc::new(ForecastCache::new(
+        Source::OpenMeteo(ForecastSource::try_new(&forecast_url)?),
+        Calls::new(CallBudget::new(daily_calls, &spent), store.clone()),
+        store.clone(),
+    ));
+    forecasts.load().await;
+    let state = aret_weather::AppState::new(region, Arc::clone(&forecasts));
     tokio::spawn(radar::run_updates(
         RadarSource::try_new(&radar_url)?,
         region,
-        std::sync::Arc::clone(&state.radar),
-        store.clone(),
+        Arc::clone(&state.radar),
+        store,
     ));
     tokio::spawn(alerts::run_updates(
         AlertSource::try_new(alerts::GITHUB_API, alerts::GITHUB_RAW)?,
-        std::sync::Arc::clone(&state.alerts),
+        Arc::clone(&state.alerts),
     ));
-    tokio::spawn(forecast::run_updates(
-        ForecastSource::try_new(&forecast_url)?,
-        region,
-        std::sync::Arc::clone(&state.forecast),
-        refresh,
-        Calls::new(CallBudget::new(daily_calls, &spent), store.clone()),
-        store,
-    ));
+    tokio::spawn(forecasts.run_refresh());
 
     let app = server::base_router(&config).merge(aret_weather::router(state, verifier));
     server::serve(app, &config).await?;

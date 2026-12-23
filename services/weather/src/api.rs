@@ -11,17 +11,25 @@ use time::OffsetDateTime;
 use utoipa::IntoParams;
 
 use crate::AppState;
-use crate::forecast::Grid;
+use crate::cache::{self, CacheUsage, Forecasts};
+use crate::forecast::Cell;
 use crate::radar::{self, LAYER};
 use crate::region::TileId;
-use crate::route;
+use crate::route::{self, Route, Walk};
 use crate::schema::{
-    Credit, ForecastAnswer, ForecastHour, LegendStep, RadarAnswer, RadarFrame, RouteRainAnswer,
-    RouteRainRequest,
+    CellCentre, Credit, ForecastAnswer, ForecastHour, ForecastStatus, LegendStep, RadarAnswer,
+    RadarFrame, RouteDay, RouteDaysAnswer, RouteDaysRequest, RouteDeparture, RouteRainAnswer,
+    RouteRainRequest, RouteSample, UnavailableReason,
 };
 
-/// Hours of forecast returned by `GET /v1/forecast`.
-const FORECAST_HOURS: usize = 24;
+/// Planning departures: the first, in Italian time.
+const FIRST_DEPARTURE: time::Time = time::macros::time!(06:00);
+/// Planning departures: one every this many minutes, up to [`LAST_DEPARTURE`].
+const DEPARTURE_STEP_MIN: i64 = 30;
+/// Planning departures: the last, in Italian time.
+const LAST_DEPARTURE: time::Time = time::macros::time!(14:00);
+/// Planning days: today and the next four.
+const PLANNING_DAYS: i64 = 5;
 
 /// `GET /v1/radar`: the radar frames of the last two hours, with their tile URLs.
 #[utoipa::path(get, path = "/v1/radar", tag = "weather",
@@ -100,123 +108,323 @@ pub struct ForecastQuery {
     pub lon: f64,
 }
 
-/// `GET /v1/forecast?lat=&lon=`: hourly rain at the grid point nearest to a place.
+/// `GET /v1/forecast?lat=&lon=`: the hourly forecast of the cell holding a place.
 #[utoipa::path(get, path = "/v1/forecast", tag = "weather", params(ForecastQuery),
-    description = "Hourly rain for the next 24 hours at the forecast grid point on land (0.15°, about 15 km) nearest to \
-        the place. Values cover the hour before each time.",
+    description = "Hourly forecast (rain, storms, temperature, wind, freezing level, cloud, \
+        visibility, snow) from the current hour to the end of the forecast (about 5 to 6 days, \
+        `until`), for the forecast cell holding the place: cells are about 7 km across, so the \
+        place is at most 5 km from the cell's centre, where Open-Meteo is asked. Values cover the \
+        hour before each time. `status` says whether there is data: `unavailable` (with an empty \
+        list) is never \"no rain\".",
     responses(
-        (status = 200, description = "The forecast", body = ForecastAnswer),
-        (status = 404, description = "Outside the covered region", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 503, description = "No forecast fetched yet", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 200, description = "The forecast, or why there is none", body = ForecastAnswer),
+        (status = 404, description = "Outside the area with weather data (the region, on Italian land or coasts)", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn forecast(
     State(state): State<AppState>,
     Query(query): Query<ForecastQuery>,
 ) -> Result<Json<ForecastAnswer>, ApiError> {
-    if !state.region.contains(query.lon, query.lat) {
-        return Err(ApiError::not_found("outside the region with weather data"));
+    let cell = Cell::containing(query.lon, query.lat);
+    if !state.region.contains(query.lon, query.lat) || !cell.on_land() {
+        return Err(ApiError::not_found("outside the area with weather data"));
     }
-    let grid = grid(&state)?;
-    let point = grid
-        .nearest(query.lon, query.lat)
-        .ok_or_else(|| ApiError::not_found("outside the region with weather data"))?;
     let now = OffsetDateTime::now_utc();
-    let first = grid.hour_index(now).unwrap_or(grid.times.len());
-    let hours = grid.hours[point.index]
-        .iter()
-        .zip(&grid.times)
-        .skip(first)
-        .take(FORECAST_HOURS)
-        .map(|(hour, &end)| ForecastHour {
-            time: OffsetDateTime::from_unix_timestamp(end).unwrap_or(now),
-            precipitation_mm: hour.precipitation_mm.map(f64::from),
-            probability_pct: hour.probability_pct.map(f64::from),
-            storm: hour.storm(),
-        })
-        .collect();
+    let forecasts = state.forecast.get(&[cell], now).await;
+    let (lon, lat) = cell.centre();
+    let found = forecasts.cells.get(&cell);
+    let hours: Vec<ForecastHour> = found.map_or_else(Vec::new, |forecast| {
+        let first = forecast.hour_index(now).unwrap_or(forecast.times.len());
+        forecast
+            .hours
+            .iter()
+            .zip(&forecast.times)
+            .skip(first)
+            .map(|(hour, &end)| {
+                let value = |v: Option<f32>| v.map(f64::from);
+                ForecastHour {
+                    time: OffsetDateTime::from_unix_timestamp(end).unwrap_or(now),
+                    precipitation_mm: value(hour.precipitation_mm),
+                    probability_pct: value(hour.probability_pct),
+                    storm: hour.storm(),
+                    weather_code: hour.weather_code,
+                    temperature_c: value(hour.temperature_c),
+                    wind_kmh: value(hour.wind_kmh),
+                    gusts_kmh: value(hour.gusts_kmh),
+                    freezing_level_m: value(hour.freezing_level_m),
+                    cloud_cover_pct: value(hour.cloud_cover_pct),
+                    visibility_m: value(hour.visibility_m),
+                    snowfall_cm: value(hour.snowfall_cm),
+                }
+            })
+            .collect()
+    });
+    let (status, reason) = status(!hours.is_empty(), true, &forecasts, now);
+    let found = found.filter(|_| !hours.is_empty());
     Ok(Json(ForecastAnswer {
-        lon: point.lon,
-        lat: point.lat,
+        lon,
+        lat,
+        status,
+        reason,
+        fetched_at: found.map(|f| f.fetched_at),
+        until: found.and_then(|f| f.until()),
+        elevation_m: found
+            .and_then(|f| f.elevation_m)
+            .map(|e| f64::from(e).round()),
+        stale: status == ForecastStatus::Stale,
         hours,
-        fetched_at: grid.fetched_at,
-        stale: state.forecast.is_stale(&grid, now),
         data: forecast_credit(&state),
     }))
+}
+
+/// `GET /v1/forecast/usage`: Open-Meteo calls spent against our limits, and the cells kept.
+#[utoipa::path(get, path = "/v1/forecast/usage", tag = "weather",
+    description = "Open-Meteo calls spent in the last day, hour and minute against our caps (9,000, \
+        4,500 and 500 by default, under the free plan's 10,000, 5,000 and 600), the pause after a \
+        429, and the forecast cells kept and hot. For monitoring.",
+    responses((status = 200, description = "Counters", body = CacheUsage)))]
+pub async fn forecast_usage(State(state): State<AppState>) -> Json<CacheUsage> {
+    Json(state.forecast.usage().await)
+}
+
+/// The answer's status: `unavailable` without values, else `stale` when a cell used is old. The
+/// reason says why values are missing: no data for some cells, else past the horizon.
+fn status(
+    has_values: bool,
+    all_values: bool,
+    forecasts: &Forecasts,
+    now: OffsetDateTime,
+) -> (ForecastStatus, Option<UnavailableReason>) {
+    let why = forecasts
+        .missing
+        .map_or(UnavailableReason::BeyondHorizon, UnavailableReason::from);
+    if !has_values {
+        return (ForecastStatus::Unavailable, Some(why));
+    }
+    let stale = forecasts
+        .cells
+        .values()
+        .any(|forecast| cache::is_stale(forecast, now));
+    (
+        if stale {
+            ForecastStatus::Stale
+        } else {
+            ForecastStatus::Ok
+        },
+        (!all_values).then_some(why),
+    )
+}
+
+/// Whether any and every sample has a forecast.
+fn coverage(samples: &[RouteSample]) -> (bool, bool) {
+    (
+        samples.iter().any(|s| s.probability_pct.is_some()),
+        samples.iter().all(|s| s.probability_pct.is_some()),
+    )
+}
+
+/// The oldest fetch and the earliest end of the forecasts used.
+fn fetched_and_until(forecasts: &Forecasts) -> (Option<OffsetDateTime>, Option<OffsetDateTime>) {
+    (
+        forecasts.cells.values().map(|f| f.fetched_at).min(),
+        forecasts.cells.values().filter_map(|f| f.until()).min(),
+    )
+}
+
+fn centres(cells: &[Cell]) -> Vec<CellCentre> {
+    cells
+        .iter()
+        .map(|cell| {
+            let (lon, lat) = cell.centre();
+            CellCentre { lon, lat }
+        })
+        .collect()
+}
+
+/// The route of a request, checked.
+fn checked_route(
+    points: &[Vec<f64>],
+    pace: f64,
+    walking_min: Option<u32>,
+    length_m: Option<f64>,
+) -> Result<Route, ApiError> {
+    let points = route::parse_points(points).map_err(|e| ApiError::bad_request(&e))?;
+    if !route::PACE_RANGE.contains(&pace) {
+        return Err(ApiError::bad_request("pace must be between 0.5 and 3"));
+    }
+    if walking_min.is_some_and(|minutes| !(1..=6000).contains(&minutes)) {
+        return Err(ApiError::bad_request(
+            "walking_min must be between 1 and 6000",
+        ));
+    }
+    if length_m.is_some_and(|metres| !(1.0..=route::MAX_LENGTH_M).contains(&metres)) {
+        return Err(ApiError::bad_request(
+            "length_m must be between 1 and 500000",
+        ));
+    }
+    Ok(Route::new(
+        points,
+        Walk {
+            pace,
+            walking_min,
+            length_m,
+        },
+    ))
 }
 
 /// `POST /v1/route`: when the hiker reaches each point of a route, and the forecast there then.
 #[utoipa::path(post, path = "/v1/route", tag = "weather", request_body = RouteRainRequest,
     description = "Arrival times every 500 m along the route (DIN 33466 times scaled by the \
-        hiker's pace) with the forecast for each hour of arrival, and the Protezione Civile alerts \
-        on the zones it crosses or passes within 5 km of on the day of the hike. Absence of rain or of alerts in the answer \
-        never means it will stay dry or safe.",
+        hiker's pace) with the forecast for each hour of arrival, from the forecast cell holding \
+        each sample (about 7 km across, at most 5 km from its centre), and the Protezione Civile \
+        alerts on the zones it crosses or passes within 5 km of on the day of the hike. Arrivals \
+        past the end of the forecast have no values. `status` says whether there is data. Absence \
+        of rain or of alerts in the answer never means it will stay dry or safe.",
     responses(
         (status = 200, description = "Samples along the route", body = RouteRainAnswer),
         (status = 400, description = "Bad points, pace, walking time or length", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 503, description = "No forecast fetched yet", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn route_rain(
     State(state): State<AppState>,
     Json(request): Json<RouteRainRequest>,
 ) -> Result<Json<RouteRainAnswer>, ApiError> {
-    let points = route::parse_points(&request.points).map_err(|e| ApiError::bad_request(&e))?;
-    let pace = request.pace.unwrap_or(1.0);
-    if !route::PACE_RANGE.contains(&pace) {
-        return Err(ApiError::bad_request("pace must be between 0.5 and 3"));
-    }
-    if request
-        .walking_min
-        .is_some_and(|minutes| !(1..=6000).contains(&minutes))
-    {
-        return Err(ApiError::bad_request(
-            "walking_min must be between 1 and 6000",
-        ));
-    }
-    if request
-        .length_m
-        .is_some_and(|metres| !(1.0..=route::MAX_LENGTH_M).contains(&metres))
-    {
-        return Err(ApiError::bad_request(
-            "length_m must be between 1 and 500000",
-        ));
-    }
+    let route = checked_route(
+        &request.points,
+        request.pace.unwrap_or(1.0),
+        request.walking_min,
+        request.length_m,
+    )?;
+    let now = OffsetDateTime::now_utc();
     // Far-off starts can't have a forecast, and near the year 9999 the arrival times overflow
-    if (request.start - OffsetDateTime::now_utc()).abs() > time::Duration::days(366) {
+    if (request.start - now).abs() > time::Duration::days(366) {
         return Err(ApiError::bad_request(
             "start must be within a year from now",
         ));
     }
-    let grid = grid(&state)?;
-    let walk = route::Walk {
-        start: request.start,
-        pace,
-        walking_min: request.walking_min,
-        length_m: request.length_m,
-    };
-    let (mut samples, duration_min) = route::samples(&points, walk, &grid);
-    // Forecasts go 24 hours ahead: arrivals later have no values, whatever the grid holds
-    let horizon = OffsetDateTime::now_utc() + time::Duration::hours(FORECAST_HOURS as i64);
-    for sample in samples.iter_mut().filter(|sample| sample.arrival > horizon) {
-        sample.precipitation_mm = None;
-        sample.probability_pct = None;
-        sample.storm = false;
-    }
+    let cells = route.cells(&state.region);
+    let forecasts = state.forecast.get(&cells, now).await;
+    let samples = route.samples(request.start, &forecasts);
+    let (fetched_at, forecast_until) = fetched_and_until(&forecasts);
+    let (any, all) = coverage(&samples);
+    let (status, reason) = status(any, all, &forecasts, now);
     let beyond_forecast = samples
         .last()
-        .is_some_and(|sample| sample.arrival > horizon);
-    let end = request.start + time::Duration::minutes(i64::from(duration_min));
-    let (alerts, alerts_checked) = state.alerts.on_route(&points, request.start, end);
+        .is_some_and(|sample| forecast_until.is_none_or(|until| sample.arrival > until));
+    let (alerts, alerts_checked) =
+        state
+            .alerts
+            .on_route(route.points(), request.start, route.end(request.start));
     Ok(Json(RouteRainAnswer {
         rain_likely_from: route::rain_likely_from(&samples),
         storm_risk_from: route::storm_risk_from(&samples),
         samples,
-        duration_min,
+        duration_min: route.duration_min(),
         beyond_forecast,
-        fetched_at: grid.fetched_at,
-        stale: state.forecast.is_stale(&grid, OffsetDateTime::now_utc()),
+        status,
+        reason,
+        fetched_at,
+        forecast_until,
+        stale: status == ForecastStatus::Stale,
+        cells: centres(&cells),
         data: forecast_credit(&state),
         alerts,
         alerts_checked,
+        alerts_data: Credit::alerts(),
+    }))
+}
+
+/// `POST /v1/route/days`: the route for every departure of today and the next four days.
+#[utoipa::path(post, path = "/v1/route/days", tag = "weather", request_body = RouteDaysRequest,
+    description = "For today and the next four days (in Italy), every 30 minutes from 06:00 to \
+        14:00 (today: those still ahead), the walk at the standard CAI pace (DIN 33466 times, as \
+        on the route card): where rain becomes likely or a storm is a risk, the peaks, and the \
+        conditions at the start, the high point and the end (temperature corrected to each \
+        place's elevation with 0.65 °C per 100 m, wind and gusts, cloud, visibility, freezing \
+        level against the place's elevation). One request: computed from cached forecast cells \
+        (about 7 km across, every place at most 5 km from its cell's centre). A cell covers valley \
+        and peak alike: only the temperature is corrected for height, so wind on ridges and \
+        conditions on summits can be much worse. Departures past the end of the forecast have no \
+        values (`status` `unavailable`, reason `beyond_horizon`). Numbers only: never present an \
+        answer as a promise of dry or safe weather.",
+    responses(
+        (status = 200, description = "Days and departures", body = RouteDaysAnswer),
+        (status = 400, description = "Bad points, walking time or length", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
+pub async fn route_days(
+    State(state): State<AppState>,
+    Json(request): Json<RouteDaysRequest>,
+) -> Result<Json<RouteDaysAnswer>, ApiError> {
+    let route = checked_route(&request.points, 1.0, request.walking_min, request.length_m)?;
+    let now = OffsetDateTime::now_utc();
+    let cells = route.cells(&state.region);
+    let forecasts = state.forecast.get(&cells, now).await;
+    let today = crate::alerts::italian_date(now);
+    let mut days = Vec::new();
+    let mut any_values = false;
+    for offset in 0..PLANNING_DAYS {
+        let Some(date) = today.checked_add(time::Duration::days(offset)) else {
+            break;
+        };
+        let local =
+            crate::alerts::italian_offset(date.midnight().assume_utc() + time::Duration::hours(12));
+        let at = |time: time::Time| {
+            date.with_time(time)
+                .assume_offset(local)
+                .to_offset(time::UtcOffset::UTC)
+        };
+        let (first, last) = (at(FIRST_DEPARTURE), at(LAST_DEPARTURE));
+        let mut departures = Vec::new();
+        let mut start = first;
+        while start <= last {
+            if start > now {
+                let samples = route.samples(start, &forecasts);
+                let (any, all) = coverage(&samples);
+                any_values |= any;
+                let (status, reason) = status(any, all, &forecasts, now);
+                let max = |values: Vec<f64>| values.into_iter().reduce(f64::max);
+                departures.push(RouteDeparture {
+                    start,
+                    end: route.end(start),
+                    status,
+                    reason,
+                    covered: all,
+                    rain_likely_from: route::rain_likely_from(&samples),
+                    storm_risk_from: route::storm_risk_from(&samples),
+                    max_probability_pct: max(samples
+                        .iter()
+                        .filter_map(|s| s.probability_pct)
+                        .collect()),
+                    max_precipitation_mm: max(samples
+                        .iter()
+                        .filter_map(|s| s.precipitation_mm)
+                        .collect()),
+                    places: route.places(start, &forecasts),
+                });
+            }
+            start += time::Duration::minutes(DEPARTURE_STEP_MIN);
+        }
+        let (alerts, alerts_checked) =
+            state
+                .alerts
+                .on_route(route.points(), first, route.end(last));
+        days.push(RouteDay {
+            date: date.to_string(),
+            departures,
+            alerts,
+            alerts_checked,
+        });
+    }
+    let (fetched_at, forecast_until) = fetched_and_until(&forecasts);
+    let (status, reason) = status(any_values, forecasts.missing.is_none(), &forecasts, now);
+    Ok(Json(RouteDaysAnswer {
+        days,
+        duration_min: route.duration_min(),
+        status,
+        reason,
+        fetched_at,
+        forecast_until,
+        stale: status == ForecastStatus::Stale,
+        cells: centres(&cells),
+        data: forecast_credit(&state),
         alerts_data: Credit::alerts(),
     }))
 }
@@ -235,13 +443,4 @@ fn forecast_credit(state: &AppState) -> Credit {
     } else {
         Credit::forecast()
     }
-}
-
-fn grid(state: &AppState) -> Result<std::sync::Arc<Grid>, ApiError> {
-    state.forecast.get().ok_or_else(|| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "the forecast is still loading",
-        )
-    })
 }

@@ -1,5 +1,5 @@
-//! Rain along a route (aret-backend#27): when the hiker reaches each point at their pace, and the
-//! forecast there for that hour.
+//! Weather along a route (aret-backend#27, #108): when the hiker reaches each point at their pace,
+//! and the forecast there for that hour, from the cell holding the point (at most 5 km away).
 //!
 //! Arrival times share out the route's DIN 33466 walking time (the time on the route cards) by
 //! each stretch's own DIN effort, so a climb takes longer than the same distance on the flat. The
@@ -10,8 +10,10 @@ use geo::Distance;
 use geo::Haversine;
 use time::OffsetDateTime;
 
-use crate::forecast::Grid;
-use crate::schema::{RouteMoment, RouteSample};
+use crate::cache::Forecasts;
+use crate::forecast::Cell;
+use crate::region::Region;
+use crate::schema::{PlaceKind, RouteMoment, RoutePlace, RouteSample};
 
 /// Distance between samples, metres.
 pub const SAMPLE_STEP_M: f64 = 500.0;
@@ -150,8 +152,6 @@ pub fn timeline(points: &[Point]) -> Vec<(f64, f64)> {
 /// How the hiker walks the route.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Walk {
-    /// Setting off.
-    pub start: OffsetDateTime,
     /// Pace factor against DIN 33466 (1.2 = 20 % slower).
     pub pace: f64,
     /// The route's known DIN walking time in minutes (its card's), if given: arrivals are scaled to
@@ -162,62 +162,208 @@ pub struct Walk {
     pub length_m: Option<f64>,
 }
 
-/// The route's samples every [`SAMPLE_STEP_M`] and at the end, with the forecast for the hour of
-/// arrival; plus the walking time in minutes at the hiker's pace.
-pub fn samples(points: &[Point], walk: Walk, grid: &Grid) -> (Vec<RouteSample>, u32) {
-    let mut timeline = timeline(points);
-    let din_h = timeline.last().map_or(0.0, |t| t.1);
-    let scale = match walk.walking_min {
-        Some(minutes) if din_h > 0.0 => f64::from(minutes) / 60.0 / din_h,
-        _ => 1.0,
-    } * walk.pace;
-    let line_m = timeline.last().map_or(0.0, |t| t.0);
-    let stretch = match walk.length_m {
-        Some(length) if line_m > 0.0 => length / line_m,
-        _ => 1.0,
-    };
-    for point in &mut timeline {
-        point.0 *= stretch;
-        point.1 *= scale;
-    }
-    let total_m = timeline.last().map_or(0.0, |t| t.0);
-    let total_h = timeline.last().map_or(0.0, |t| t.1);
+/// A spot on the route: where, how high, and how many hours from the start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    distance_m: f64,
+    lon: f64,
+    lat: f64,
+    ele: Option<f64>,
+    hours: f64,
+}
 
-    let mut wanted: Vec<f64> = (0..)
-        .map(|i| f64::from(i) * SAMPLE_STEP_M)
-        .take_while(|&d| d < total_m)
-        .collect();
-    wanted.push(total_m);
+/// A route walked at a pace: its samples every [`SAMPLE_STEP_M`] and its start, high point and end,
+/// with their times from the start. Built once, then asked for any departure: CPU only.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    points: Vec<Point>,
+    samples: Vec<Spot>,
+    places: Vec<(PlaceKind, Spot)>,
+    hours: f64,
+}
 
-    let mut samples = Vec::with_capacity(wanted.len());
-    let mut segment = 0;
-    for distance in wanted {
-        while segment + 2 < timeline.len() && timeline[segment + 1].0 < distance {
-            segment += 1;
-        }
-        let (a, b) = (timeline[segment], timeline[segment + 1]);
-        let share = if b.0 > a.0 {
-            ((distance - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
-        } else {
-            0.0
+impl Route {
+    /// `points` (at least two, as [`parse_points`] gives) walked as `walk` says.
+    pub fn new(points: Vec<Point>, walk: Walk) -> Self {
+        let mut timeline = timeline(&points);
+        let din_h = timeline.last().map_or(0.0, |t| t.1);
+        let scale = match walk.walking_min {
+            Some(minutes) if din_h > 0.0 => f64::from(minutes) / 60.0 / din_h,
+            _ => 1.0,
+        } * walk.pace;
+        let line_m = timeline.last().map_or(0.0, |t| t.0);
+        let stretch = match walk.length_m {
+            Some(length) if line_m > 0.0 => length / line_m,
+            _ => 1.0,
         };
-        let lon = points[segment].lon + (points[segment + 1].lon - points[segment].lon) * share;
-        let lat = points[segment].lat + (points[segment + 1].lat - points[segment].lat) * share;
-        let hours = a.1 + (b.1 - a.1) * share;
-        let arrival = walk.start + time::Duration::seconds_f64(hours * 3600.0);
-        let hour = grid
-            .nearest(lon, lat)
-            .and_then(|point| grid.at(point, arrival));
-        samples.push(RouteSample {
-            distance_m: distance.round(),
-            arrival: arrival.replace_millisecond(0).unwrap_or(arrival),
-            precipitation_mm: hour.and_then(|h| h.precipitation_mm).map(f64::from),
-            probability_pct: hour.and_then(|h| h.probability_pct).map(f64::from),
-            storm: hour.is_some_and(|h| h.storm()),
-        });
+        for point in &mut timeline {
+            point.0 *= stretch;
+            point.1 *= scale;
+        }
+        let total_m = timeline.last().map_or(0.0, |t| t.0);
+        let hours = timeline.last().map_or(0.0, |t| t.1);
+
+        let mut wanted: Vec<f64> = (0..)
+            .map(|i| f64::from(i) * SAMPLE_STEP_M)
+            .take_while(|&d| d < total_m)
+            .collect();
+        wanted.push(total_m);
+        let mut samples = Vec::with_capacity(wanted.len());
+        let mut segment = 0;
+        for distance in wanted {
+            while segment + 2 < timeline.len() && timeline[segment + 1].0 < distance {
+                segment += 1;
+            }
+            let (a, b) = (timeline[segment], timeline[segment + 1]);
+            let share = if b.0 > a.0 {
+                ((distance - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (from, to) = (points[segment], points[segment + 1]);
+            samples.push(Spot {
+                distance_m: distance.round(),
+                lon: from.lon + (to.lon - from.lon) * share,
+                lat: from.lat + (to.lat - from.lat) * share,
+                ele: from.ele.zip(to.ele).map(|(x, y)| x + (y - x) * share),
+                hours: a.1 + (b.1 - a.1) * share,
+            });
+        }
+
+        let spot = |index: usize| Spot {
+            distance_m: timeline[index].0.round(),
+            lon: points[index].lon,
+            lat: points[index].lat,
+            ele: points[index].ele,
+            hours: timeline[index].1,
+        };
+        let last = points.len() - 1;
+        let mut places = vec![(PlaceKind::Start, spot(0))];
+        // The highest point, when elevations are known (the first of equals)
+        let high = points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| Some((i, p.ele?)))
+            .fold(None, |best: Option<(usize, f64)>, (i, ele)| match best {
+                Some((_, top)) if top >= ele => best,
+                _ => Some((i, ele)),
+            });
+        if let Some((index, _)) = high {
+            places.push((PlaceKind::HighPoint, spot(index)));
+        }
+        places.push((PlaceKind::End, spot(last)));
+        Self {
+            points,
+            samples,
+            places,
+            hours,
+        }
     }
-    let minutes = ((total_h * 60.0 / 5.0).round() * 5.0) as u32;
-    (samples, minutes)
+
+    /// The points.
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    /// Walking time at the pace, minutes, rounded to 5.
+    pub fn duration_min(&self) -> u32 {
+        ((self.hours * 60.0 / 5.0).round() * 5.0) as u32
+    }
+
+    /// When a walk setting off at `start` ends.
+    pub fn end(&self, start: OffsetDateTime) -> OffsetDateTime {
+        start + time::Duration::seconds_f64(self.hours * 3600.0)
+    }
+
+    /// The forecast cells the route needs: those of its points and samples inside `region`, on
+    /// land or a coast.
+    pub fn cells(&self, region: &Region) -> Vec<Cell> {
+        let places = self
+            .points
+            .iter()
+            .map(|p| (p.lon, p.lat))
+            .chain(self.samples.iter().map(|s| (s.lon, s.lat)));
+        let cells: std::collections::BTreeSet<Cell> = places
+            .filter(|&(lon, lat)| region.contains(lon, lat))
+            .map(|(lon, lat)| Cell::containing(lon, lat))
+            .filter(|cell| cell.on_land())
+            .collect();
+        cells.into_iter().collect()
+    }
+
+    /// Every [`SAMPLE_STEP_M`] and at the end, setting off at `start`: the arrival and the forecast
+    /// then, from the cell holding the sample.
+    pub fn samples(&self, start: OffsetDateTime, forecasts: &Forecasts) -> Vec<RouteSample> {
+        self.samples
+            .iter()
+            .map(|spot| {
+                let arrival = arrival(start, spot.hours);
+                let hour = forecasts
+                    .at_place(spot.lon, spot.lat)
+                    .and_then(|forecast| forecast.at(arrival));
+                RouteSample {
+                    distance_m: spot.distance_m,
+                    arrival,
+                    precipitation_mm: hour.and_then(|h| h.precipitation_mm).map(f64::from),
+                    probability_pct: hour.and_then(|h| h.probability_pct).map(f64::from),
+                    storm: hour.is_some_and(|h| h.storm()),
+                }
+            })
+            .collect()
+    }
+
+    /// The conditions at the start, the high point and the end, setting off at `start`, with the
+    /// temperature corrected to each one's elevation ([`LAPSE_C_PER_M`]).
+    pub fn places(&self, start: OffsetDateTime, forecasts: &Forecasts) -> Vec<RoutePlace> {
+        self.places
+            .iter()
+            .map(|&(place, spot)| {
+                let arrival = arrival(start, spot.hours);
+                let forecast = forecasts.at_place(spot.lon, spot.lat);
+                let hour = forecast.and_then(|f| f.at(arrival)).unwrap_or_default();
+                let cell_ele = forecast.and_then(|f| f.elevation_m).map(f64::from);
+                let value = |v: Option<f32>| v.map(|v| (f64::from(v) * 10.0).round() / 10.0);
+                RoutePlace {
+                    place,
+                    distance_m: spot.distance_m,
+                    elevation_m: spot.ele.map(f64::round),
+                    arrival,
+                    precipitation_mm: value(hour.precipitation_mm),
+                    probability_pct: value(hour.probability_pct),
+                    storm: hour.storm(),
+                    weather_code: hour.weather_code,
+                    temperature_c: hour
+                        .temperature_c
+                        .map(|t| at_elevation(f64::from(t), cell_ele, spot.ele)),
+                    wind_kmh: value(hour.wind_kmh),
+                    gusts_kmh: value(hour.gusts_kmh),
+                    cloud_cover_pct: value(hour.cloud_cover_pct),
+                    visibility_m: value(hour.visibility_m),
+                    freezing_level_m: value(hour.freezing_level_m),
+                    snowfall_cm: value(hour.snowfall_cm),
+                    forecast_elevation_m: cell_ele.map(f64::round),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Standard atmosphere lapse rate: the air cools 0.65 °C every 100 m up.
+pub const LAPSE_C_PER_M: f64 = 0.0065;
+
+/// `temperature` at `forecast_ele` moved to `ele` with [`LAPSE_C_PER_M`], to 0.1 °C; unchanged
+/// when either elevation is unknown.
+pub fn at_elevation(temperature: f64, forecast_ele: Option<f64>, ele: Option<f64>) -> f64 {
+    let corrected = match (forecast_ele, ele) {
+        (Some(from), Some(to)) => temperature - LAPSE_C_PER_M * (to - from),
+        _ => temperature,
+    };
+    (corrected * 10.0).round() / 10.0
+}
+
+fn arrival(start: OffsetDateTime, hours: f64) -> OffsetDateTime {
+    let arrival = start + time::Duration::seconds_f64(hours * 3600.0);
+    arrival.replace_millisecond(0).unwrap_or(arrival)
 }
 
 /// The first sample where rain is likely.
@@ -247,7 +393,7 @@ mod tests {
     use time::macros::datetime;
 
     use crate::forecast::Hour;
-    use crate::forecast::tests::grid;
+    use crate::forecast::tests::cell_forecast;
 
     /// Points every ~80 m due north from 10.1 E, 44.0 N, climbing `climb_per_point` metres each.
     fn north(count: usize, climb_per_point: f64) -> Vec<Point> {
@@ -286,73 +432,182 @@ mod tests {
         assert!((hours - 1.0).abs() < 0.01, "{hours}");
     }
 
+    /// Forecasts with `forecast` for its cell.
+    fn only(forecast: crate::forecast::CellForecast) -> Forecasts {
+        Forecasts {
+            cells: [(forecast.cell, std::sync::Arc::new(forecast))].into(),
+            missing: None,
+        }
+    }
+
     #[test]
     fn finds_where_rain_becomes_likely() {
-        // Dry first hour, rain likely in the second, a storm in the third, everywhere
+        // Dry first hour, rain likely in the second, a storm in the third
         let hour = |probability: f32, code: u8| Hour {
             precipitation_mm: Some(probability / 20.0),
             probability_pct: Some(probability),
             weather_code: Some(code),
+            ..Hour::default()
         };
-        let grid = grid(vec![vec![hour(10.0, 2), hour(70.0, 61), hour(90.0, 95)]; 6]);
+        let forecasts = only(cell_forecast(vec![
+            hour(10.0, 2),
+            hour(70.0, 61),
+            hour(90.0, 95),
+        ]));
         let points = parse_points(
             &(0..51)
                 .map(|i| vec![10.1, 44.0 + f64::from(i) * 0.00072])
                 .collect::<Vec<_>>(),
         )
         .expect("valid");
+        let start = datetime!(2026-08-01 11:35 UTC);
 
         // Start 11:35, 4 km at 4 km/h: rain likely from the 2 km sample (12:05); slower, sooner
         let walk = |pace: f64, walking_min: Option<u32>| Walk {
-            start: datetime!(2026-08-01 11:35 UTC),
             pace,
             walking_min,
             length_m: None,
         };
-        let (on_foot, minutes) = samples(&points, walk(1.0, None), &grid);
-        assert_eq!(minutes, 60);
-        assert_eq!(on_foot.len(), 10, "every 500 m and the end");
-        let likely = rain_likely_from(&on_foot).expect("rain");
+        let on_foot = Route::new(points.clone(), walk(1.0, None));
+        assert_eq!(on_foot.duration_min(), 60);
+        let samples = on_foot.samples(start, &forecasts);
+        assert_eq!(samples.len(), 10, "every 500 m and the end");
+        let likely = rain_likely_from(&samples).expect("rain");
         assert!((likely.distance_m - 2000.0).abs() < 1.0, "{likely:?}");
-        assert_eq!(storm_risk_from(&on_foot), None);
+        assert_eq!(storm_risk_from(&samples), None);
 
-        let (slow, minutes) = samples(&points, walk(2.0, None), &grid);
-        assert_eq!(minutes, 120);
-        assert!((rain_likely_from(&slow).expect("rain").distance_m - 1000.0).abs() < 1.0);
-        let storm = storm_risk_from(&slow).expect("storm");
+        let slow = Route::new(points.clone(), walk(2.0, None));
+        assert_eq!(slow.duration_min(), 120);
+        let samples = slow.samples(start, &forecasts);
+        assert!((rain_likely_from(&samples).expect("rain").distance_m - 1000.0).abs() < 1.0);
+        let storm = storm_risk_from(&samples).expect("storm");
         assert!((storm.distance_m - 3000.0).abs() < 1.0, "{storm:?}");
 
         // The card says 90 minutes: arrivals follow it, then the pace
-        let (card, minutes) = samples(&points, walk(1.0, Some(90)), &grid);
-        assert_eq!(minutes, 90);
-        let (same, _) = samples(&points, walk(1.5, None), &grid);
+        let card = Route::new(points.clone(), walk(1.0, Some(90)));
+        assert_eq!(card.duration_min(), 90);
+        let same = Route::new(points.clone(), walk(1.5, None));
         assert_eq!(
-            rain_likely_from(&card).map(|m| m.distance_m),
-            rain_likely_from(&same).map(|m| m.distance_m),
+            rain_likely_from(&card.samples(start, &forecasts)).map(|m| m.distance_m),
+            rain_likely_from(&same.samples(start, &forecasts)).map(|m| m.distance_m),
             "60 min of DIN stretched to 90"
         );
-        let (_, minutes) = samples(&points, walk(1.2, Some(90)), &grid);
-        assert_eq!(minutes, 110, "90 × 1.2 = 108, rounded to 5");
+        assert_eq!(
+            Route::new(points.clone(), walk(1.2, Some(90))).duration_min(),
+            110,
+            "90 × 1.2 = 108, rounded to 5"
+        );
 
         // The card says 5 km: samples run to 5 km, every 500 m of it
-        let (longer, _) = samples(
-            &points,
+        let longer = Route::new(
+            points.clone(),
             Walk {
                 length_m: Some(5000.0),
                 ..walk(1.0, Some(60))
             },
-            &grid,
-        );
+        )
+        .samples(start, &forecasts);
         assert_eq!(longer.len(), 11);
         assert_eq!(longer.last().map(|s| s.distance_m), Some(5000.0));
 
         // Past the forecast: no values, never a "dry"
-        let late_start = Walk {
-            start: datetime!(2026-08-01 14:30 UTC),
-            ..walk(1.0, None)
-        };
-        let (late, _) = samples(&points, late_start, &grid);
+        let late = on_foot.samples(datetime!(2026-08-01 14:30 UTC), &forecasts);
         assert!(late.iter().all(|s| s.probability_pct.is_none() && !s.storm));
+        // No forecast for the cell at all: the same
+        let none = on_foot.samples(start, &Forecasts::default());
+        assert!(none.iter().all(|s| s.probability_pct.is_none() && !s.storm));
+    }
+
+    #[test]
+    fn corrects_temperatures_to_each_place_s_elevation() {
+        // 0.65 °C colder every 100 m up, warmer down; unknown elevations change nothing
+        assert_eq!(at_elevation(10.0, Some(1000.0), Some(2000.0)), 3.5);
+        assert_eq!(at_elevation(10.0, Some(1000.0), Some(500.0)), 13.3);
+        assert_eq!(at_elevation(10.0, None, Some(2000.0)), 10.0);
+        assert_eq!(at_elevation(10.0, Some(1000.0), None), 10.0);
+
+        // A 4 km climb from 600 m to 1,800 m and back down to 1,000 m; the cell is at 1,000 m, 5 °C
+        let hour = Hour {
+            precipitation_mm: Some(0.0),
+            probability_pct: Some(10.0),
+            weather_code: Some(3),
+            temperature_c: Some(5.0),
+            wind_kmh: Some(20.0),
+            gusts_kmh: Some(50.0),
+            freezing_level_m: Some(1500.0),
+            ..Hour::default()
+        };
+        let forecasts = only(cell_forecast(vec![hour; 8]));
+        let points: Vec<Point> = (0..51)
+            .map(|i| Point {
+                lon: 10.1,
+                lat: 44.0 + f64::from(i) * 0.00072,
+                ele: Some(if i <= 30 {
+                    600.0 + f64::from(i) * 40.0
+                } else {
+                    1800.0 - f64::from(i - 30) * 40.0
+                }),
+            })
+            .collect();
+        let route = Route::new(
+            points,
+            Walk {
+                pace: 1.0,
+                walking_min: None,
+                length_m: None,
+            },
+        );
+        let places = route.places(datetime!(2026-08-01 11:30 UTC), &forecasts);
+        let kinds: Vec<PlaceKind> = places.iter().map(|p| p.place).collect();
+        assert_eq!(
+            kinds,
+            [PlaceKind::Start, PlaceKind::HighPoint, PlaceKind::End]
+        );
+        let [start, high, end] = &places[..] else {
+            panic!("three places")
+        };
+        assert_eq!(
+            (start.elevation_m, start.temperature_c),
+            (Some(600.0), Some(7.6))
+        );
+        assert_eq!(
+            (high.elevation_m, high.temperature_c),
+            (Some(1800.0), Some(-0.2))
+        );
+        assert_eq!(
+            (end.elevation_m, end.temperature_c),
+            (Some(1000.0), Some(5.0))
+        );
+        // The high point is above the 0 °C level: both numbers are there to compare
+        assert_eq!(high.freezing_level_m, Some(1500.0));
+        assert_eq!(high.forecast_elevation_m, Some(1000.0));
+        assert_eq!(high.gusts_kmh, Some(50.0));
+        assert!(start.arrival < high.arrival && high.arrival < end.arrival);
+        assert!(
+            high.distance_m > 2000.0 && high.distance_m < 2600.0,
+            "{}",
+            high.distance_m
+        );
+
+        // Without elevations: no high point, the cell's own temperature
+        let flat: Vec<Point> = (0..51)
+            .map(|i| Point {
+                lon: 10.1,
+                lat: 44.0 + f64::from(i) * 0.00072,
+                ele: None,
+            })
+            .collect();
+        let places = Route::new(
+            flat,
+            Walk {
+                pace: 1.0,
+                walking_min: None,
+                length_m: None,
+            },
+        )
+        .places(datetime!(2026-08-01 11:30 UTC), &forecasts);
+        assert_eq!(places.len(), 2);
+        assert_eq!(places[0].temperature_c, Some(5.0));
     }
 
     #[test]
