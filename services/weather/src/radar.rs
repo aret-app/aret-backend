@@ -30,9 +30,8 @@ pub const RADAR_ENV: &str = "RADAR_API";
 pub const DEFAULT_RADAR: &str = "https://radar-api.protezionecivile.it";
 /// The product fetched: surface rainfall intensity.
 pub const PRODUCT: &str = "SRI";
-/// The API refuses requests without an `Origin`; ours names where Aret's code lives (the user agent
-/// says who we are).
-const ORIGIN: &str = "https://github.com";
+/// Their API requires an `Origin`: we send our own real one, never another site's.
+const ORIGIN: &str = "https://aret.dev";
 /// Zooms served: zoom 7 is rendered from the picture (about 900 m per pixel here; the radar's
 /// pixels are 1 km), zooms 5 and 6 are made from it, and the map scales tiles up beyond it.
 pub const ZOOMS: std::ops::RangeInclusive<u8> = 5..=7;

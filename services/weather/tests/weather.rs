@@ -137,7 +137,7 @@ async fn fake_radar(
             axum::routing::post(
                 move |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
                     on_link.links.fetch_add(1, Ordering::SeqCst);
-                    assert!(headers.contains_key("origin"), "the API wants an Origin");
+                    assert_eq!(headers["origin"], "https://aret.dev", "Aret's own origin");
                     let date = body["productDate"].as_i64().expect("epoch ms");
                     if Some(date) == gap_ms {
                         return (
