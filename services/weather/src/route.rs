@@ -4,7 +4,7 @@
 //! Arrival times share out the route's DIN 33466 walking time (the time on the route cards) by
 //! each stretch's own DIN effort, so a climb takes longer than the same distance on the flat. The
 //! hiker's pace factor scales it; the phone computes it from the hiker's own tracks, so the tracks
-//! never leave the phone (ADR-0018).
+//! never leave the phone (design doc).
 
 use geo::Distance;
 use geo::Haversine;

@@ -1,9 +1,9 @@
-//! identity-svc — thin adapter for Ory Kratos (ADR-0008).
+//! identity-svc — thin adapter for Ory Kratos.
 //!
 //! - `user.created` (aret-backend#12): [`webhook`] receives Kratos's after-registration call,
 //!   [`kratos`] runs a catch-up loop that finds any the web hook missed, [`users`] records each
 //!   account once and queues its event in the outbox
-//! - account deletion (aret-backend#13, ADR-0020): [`account`] serves `DELETE /v1/account`,
+//! - account deletion (aret-backend#13): [`account`] serves `DELETE /v1/account`,
 //!   which disables the account and schedules its erasure 30 days later; the catch-up loop
 //!   erases it then (`user.deleted`, Kratos removal); [`admin`] has the support commands
 //!   (restore, erase now); [`users`] tracks the services' `purge.completed` confirmations
@@ -69,11 +69,11 @@ impl FromRef<AppState> for KratosAdmin {
     }
 }
 
-/// The identity API as OpenAPI 3.1, generated from the handlers (spec §6.3). The Kratos web hook
+/// The identity API as OpenAPI 3.1, generated from the handlers. The Kratos web hook
 /// (`/internal/...`) is internal and left out.
 #[derive(utoipa::OpenApi)]
 #[openapi(
-    info(title = "aret-identity", description = "Account operations on top of Ory Kratos (ADR-0008)."),
+    info(title = "aret-identity", description = "Account operations on top of Ory Kratos."),
     paths(account::delete_account),
     components(schemas(aret_common::error::ProblemDetails)),
     modifiers(&BearerAuth),

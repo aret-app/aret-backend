@@ -1,4 +1,4 @@
-//! Usernames (ADR-0021): a public name for future interactions, chosen at registration, also a sign-in
+//! Usernames: a public name for future interactions, chosen at registration, also a sign-in
 //! identifier. Kratos stores the current one and keeps it unique; this module keeps the history and
 //! enforces what Kratos can't:
 //!

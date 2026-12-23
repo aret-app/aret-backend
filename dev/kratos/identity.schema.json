@@ -34,7 +34,7 @@
         "username": {
           "type": "string",
           "title": "Username",
-          "description": "Public name for future interactions. The rules (3–30 lowercase letters, digits, dots and underscores; reserved words; 30-day limits) are checked by identity-svc's web hook, which explains a refusal (ADR-0021).",
+          "description": "Public name for future interactions. The rules (3–30 lowercase letters, digits, dots and underscores; reserved words; 30-day limits) are checked by identity-svc's web hook, which explains a refusal.",
           "minLength": 1,
           "maxLength": 64,
           "ory.sh/kratos": {

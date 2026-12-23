@@ -3,7 +3,7 @@
 //! weather-svc fetches hourly rain for a 0.15° grid (about 15 km) over the region every 6 hours,
 //! only at the points on Italian land ([`LAND_POINTS`]: one call each, 1,810 for all of Italy, 7,240
 //! calls a day) and answers every question from that copy, 24 hours ahead, so no hiker's position
-//! ever reaches Open-Meteo (ADR-0017, ADR-0018). The models behind it compute hourly values, so the
+//! ever reaches Open-Meteo (design doc). The models behind it compute hourly values, so the
 //! answers are hourly too: finer steps would only be interpolation.
 //!
 //! The number of calls never depends on the number of hikers, and three safeguards keep it down

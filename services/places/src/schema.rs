@@ -1,5 +1,5 @@
 //! The answers of the places API as types, so the OpenAPI spec is generated from what the handlers
-//! really send (spec §6.3, aret-backend#5). Field names are the API's: change them only with the
+//! really send (aret-backend#5). Field names are the API's: change them only with the
 //! app.
 
 use serde::{Deserialize, Serialize};

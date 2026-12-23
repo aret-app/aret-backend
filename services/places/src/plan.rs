@@ -1,6 +1,6 @@
 //! Planning your own route: from a start through waypoints to a destination, or
 //! back to the start, over **every path, track and road** in OpenStreetMap, with the routing engine
-//! Valhalla (ADR-0006). The answer has the same detail as a tour ([`crate::api::track_card`]):
+//! Valhalla. The answer has the same detail as a tour ([`crate::api::track_card`]):
 //! elevation profile with positions, difficulty stretch by stretch, climbs, places passed, GPX.
 //!
 //! - **Difficulty:** OSM's `sac_scale` (T1 hiking … T6 difficult alpine hiking). **No limit by

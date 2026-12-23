@@ -1,4 +1,4 @@
-# Aret backend workspace — ADR-0003 (one Cargo workspace, one binary/container per service)
+# Aret backend workspace: one Cargo workspace, one binary/container per service
 [workspace]
 resolver = "3"
 members = ["crates/*", "services/*"]
@@ -32,7 +32,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 # data and errors
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value", "float_roundtrip"] }   # raw_value: places-svc splits the catalogue without parsing it; float_roundtrip: its saved network reads back exactly
-# OpenAPI 3.1 generated from the code (spec §6.3, aret-backend#5): openapi/aret.json
+# OpenAPI 3.1 generated from the code (aret-backend#5): openapi/aret.json
 utoipa = { version = "6.0.0", features = ["uuid", "time", "preserve_order"] }
 thiserror = "2.0"
 # v4: random ids from the system's secure generator, for generated passwords (identity-svc)
@@ -43,11 +43,11 @@ base64 = "0.23"
 gpx = "0.10"
 geo-types = "0.7"   # points for writing GPX
 
-# database: PostgreSQL + PostGIS (ADR-0002). Runtime-checked queries (no DATABASE_URL at build time);
+# database: PostgreSQL + PostGIS. Runtime-checked queries (no DATABASE_URL at build time);
 # integration tests cover them. No TLS: the database is on the private Compose/cluster network.
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-none", "postgres", "uuid", "time", "json", "migrate", "macros"] }
 
-# events: NATS JetStream client (ADR-0009). JetStream only; no TLS on the private network.
+# events: NATS JetStream client. JetStream only; no TLS on the private network.
 async-nats = { version = "0.53", default-features = false, features = ["jetstream"] }
 
 # streams (NATS JetStream consumers)

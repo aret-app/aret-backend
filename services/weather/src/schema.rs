@@ -1,5 +1,5 @@
 //! Answers of the weather API (OpenAPI schemas). Numbers only: wording is the app's job, and it
-//! must never claim it will stay dry (ADR-0018).
+//! must never claim it will stay dry (design doc).
 
 use serde::Deserialize;
 use serde::Serialize;

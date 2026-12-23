@@ -1,7 +1,7 @@
 //! The network of marked trails: every pre-built route split at the points where routes meet
 //! (aret-backend#24). Routes are joined **only where they share a point**: the same OpenStreetMap
 //! node, hence the same coordinates in the catalogue. A route ending 40 m from another stays
-//! unconnected, so a path through the network never bridges a gap (ADR-0015).
+//! unconnected, so a path through the network never bridges a gap.
 //!
 //! Search runs from the target backwards, by walking effort: hours on the flat at 4 km/h plus
 //! climbing at 300 m/h and descending at 500 m/h, added up per stretch (DIN 33466's own formula

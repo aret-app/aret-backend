@@ -1,5 +1,5 @@
 //! `DELETE /v1/account`: the user deletes their account and all their data (GDPR Art. 17,
-//! aret-backend#13), with a 30-day grace period (ADR-0020).
+//! aret-backend#13), with a 30-day grace period.
 //!
 //! 1. Requires a login from the last 15 minutes, so a stolen or forgotten-open session can't do it.
 //! 2. Schedules the erasure in [`users::GRACE_PERIOD`] (30 days) and disables the account at once:

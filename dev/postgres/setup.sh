@@ -1,8 +1,8 @@
 #!/bin/sh
-# Local development database setup: one login and schema per service (spec §7.2), so each
+# Local development database setup: one login and schema per service, so each
 # service can only touch its own data.
 #
-#   kratos   → own database `kratos` (Kratos manages its tables, ADR-0008)
+#   kratos   → own database `kratos` (Kratos manages its tables)
 #   tracks   → schema `tracks` in database `aret`, with PostGIS available
 #   identity → schema `identity` in database `aret` (event outbox, aret-backend#12)
 #

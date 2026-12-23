@@ -17,7 +17,7 @@ pub const NATS_URL_ENV: &str = "NATS_URL";
 /// How long JetStream remembers message ids to drop duplicates. Long enough to cover relay
 /// retries after an outage of the broker or the service.
 const DUPLICATE_WINDOW: Duration = Duration::from_secs(60 * 60);
-/// How long events are kept: ids only, no personal data (spec §10).
+/// How long events are kept: ids only, no personal data.
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Publishes events to the `ARET_EVENTS` stream.

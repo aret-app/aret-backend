@@ -1,4 +1,4 @@
-# Ory Kratos configuration for LOCAL DEVELOPMENT — ADR-0008.
+# Ory Kratos configuration for LOCAL DEVELOPMENT.
 # The database address (DSN) and secrets come from environment variables set in compose.yaml
 # from your private .env; never put them in this file.
 # Docs: https://www.ory.com/docs/kratos/reference/configuration
@@ -42,7 +42,7 @@ selfservice:
         profile:
           hooks:
             # A changed username: identity-svc checks the 30-day rules before Kratos saves it, and
-            # can refuse with a message next to the field (ADR-0021)
+            # can refuse with a message next to the field
             - hook: web_hook
               config:
                 url: http://identity:8080/internal/kratos/username/check
@@ -85,7 +85,7 @@ selfservice:
       after:
         password:
           hooks:
-            # The username's 30-day rules, checked before the account is saved (ADR-0021): a name
+            # The username's 30-day rules, checked before the account is saved: a name
             # released by another account less than 30 days ago is refused with a message
             - hook: web_hook
               config:
@@ -158,7 +158,7 @@ session:
 feature_flags:
   use_continue_with_transitions: true
 
-# Password hashing: Argon2id (spec §9.2)
+# Password hashing: Argon2id
 hashers:
   algorithm: argon2
 

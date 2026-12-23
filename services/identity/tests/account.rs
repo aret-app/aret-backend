@@ -1,4 +1,4 @@
-//! Account deletion (aret-backend#13) with its 30-day grace period (ADR-0020), against a real
+//! Account deletion (aret-backend#13) with its 30-day grace period, against a real
 //! PostgreSQL and a fake Kratos admin API.
 
 use std::collections::HashMap;
