@@ -96,8 +96,11 @@ pub struct RouteAlert {
 /// One radar picture.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct RadarFrame {
-    /// When weather-svc fetched it (RFC 3339, on a 5-minute step). The radar itself runs a few
-    /// minutes behind.
+    /// Frame id (`YYYYMMDDhhmm`, UTC), part of the tile URLs. A frame's tiles never change: a
+    /// device may keep them as long as the frame is listed.
+    #[schema(example = "202612231430")]
+    pub id: String,
+    /// The radar's observation time (RFC 3339, on a 5-minute step), as Radar-DPC stamps it.
     #[serde(with = "time::serde::rfc3339")]
     pub time: OffsetDateTime,
     /// Tile URL template relative to the API root, with `{z}`, `{x}` and `{y}`: 256-pixel PNG tiles.
@@ -132,7 +135,8 @@ impl LegendStep {
 /// `GET /v1/radar`: the frames of the last two hours.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct RadarAnswer {
-    /// Oldest first; empty until the first fetch.
+    /// Oldest first, 5 minutes apart except where Radar-DPC has no picture; once fetching has
+    /// run, they span at least the last hour. Empty until the first fetch.
     pub frames: Vec<RadarFrame>,
     /// What the pictures show.
     #[schema(example = "SRI: surface rainfall intensity, from radar and rain gauges")]

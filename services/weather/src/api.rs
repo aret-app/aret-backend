@@ -12,7 +12,7 @@ use utoipa::IntoParams;
 
 use crate::AppState;
 use crate::forecast::Grid;
-use crate::radar::{self, LAYER};
+use crate::radar::{self, PRODUCT};
 use crate::region::TileId;
 use crate::route;
 use crate::schema::{
@@ -26,28 +26,34 @@ const FORECAST_HOURS: usize = 24;
 /// `GET /v1/radar`: the radar frames of the last two hours, with their tile URLs.
 #[utoipa::path(get, path = "/v1/radar", tag = "weather",
     description = "Rain radar frames of the last two hours (one every 5 minutes), oldest first, as \
-        map tiles over the region. Show the credit with the overlay and the frame's time.",
-    responses((status = 200, description = "Frames, possibly none yet", body = RadarAnswer)))]
-pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
-    // Keeps the frames coming; after a pause, waits for a fresh one
+        map tiles over the region. Show the credit with the overlay and the frame's time. Answers \
+        at once with the frames at hand: after a pause the last hour is fetched in the background \
+        within seconds, so while `stale` ask again shortly.",
+    responses((status = 200, description = "Frames, possibly none yet; cached 60 seconds on the device", body = RadarAnswer)))]
+pub async fn radar(State(state): State<AppState>) -> impl IntoResponse {
+    // Keeps the frames coming; after a pause, wakes the fetcher without waiting for it
     if !state.demo {
-        state.radar.look(OffsetDateTime::now_utc()).await;
+        state.radar.look(OffsetDateTime::now_utc());
     }
     let frames = state
         .radar
         .times()
         .into_iter()
-        .map(|time| RadarFrame {
-            time,
-            tiles: format!("v1/radar/{}/{{z}}/{{x}}/{{y}}", radar::frame_id(time)),
+        .map(|time| {
+            let id = radar::frame_id(time);
+            RadarFrame {
+                tiles: format!("v1/radar/{id}/{{z}}/{{x}}/{{y}}"),
+                id,
+                time,
+            }
         })
         .collect();
-    Json(RadarAnswer {
+    let answer = Json(RadarAnswer {
         frames,
         product: if state.demo {
             "DEMO: made-up rain cells, not real weather".to_owned()
         } else {
-            format!("SRI ({LAYER}): surface rainfall intensity, from radar and rain gauges")
+            format!("{PRODUCT}: surface rainfall intensity, from radar and rain gauges")
         },
         min_zoom: *radar::ZOOMS.start(),
         max_zoom: *radar::ZOOMS.end(),
@@ -55,7 +61,9 @@ pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
         stale: state.radar.is_stale(OffsetDateTime::now_utc()),
         legend: LegendStep::scale(),
         data: radar_credit(&state),
-    })
+    });
+    // Short-lived, so new frames show up; private, as for the tiles
+    ([(header::CACHE_CONTROL, "private, max-age=60")], answer)
 }
 
 /// `GET /v1/radar/{frame}/{z}/{x}/{y}`: one PNG tile of one frame.
@@ -67,7 +75,7 @@ pub async fn radar(State(state): State<AppState>) -> Json<RadarAnswer> {
         ("y" = u32, Path, description = "Row (from the north)"),
     ),
     responses(
-        (status = 200, description = "256-pixel PNG; never changes, cached for 2 hours on the device", body = Vec<u8>, content_type = "image/png"),
+        (status = 200, description = "256-pixel PNG; never changes (an observation, named by its frame id), cached for 2 hours on the device", body = Vec<u8>, content_type = "image/png"),
         (status = 204, description = "No tile there: outside the region or the zooms"),
         (status = 404, description = "No such frame (older than 2 hours)", body = ProblemDetails, content_type = "application/problem+json"),
     ))]

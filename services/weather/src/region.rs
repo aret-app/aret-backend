@@ -94,6 +94,22 @@ pub struct TileId {
     pub y: u32,
 }
 
+/// Tile side, pixels.
+pub const TILE_SIZE: u32 = 256;
+
+impl TileId {
+    /// Longitude and latitude of the centre of pixel (`px`, `py`) of the tile.
+    pub fn pixel_position(&self, px: u32, py: u32) -> (f64, f64) {
+        let tiles = f64::from(1_u32 << self.zoom);
+        let size = f64::from(TILE_SIZE);
+        let x = (f64::from(self.x) + (f64::from(px) + 0.5) / size) / tiles;
+        let y = (f64::from(self.y) + (f64::from(py) + 0.5) / size) / tiles;
+        let lon = x * 360.0 - 180.0;
+        let lat = (PI * (1.0 - 2.0 * y)).sinh().atan().to_degrees();
+        (lon, lat)
+    }
+}
+
 /// Column of the tile holding `lon`.
 fn tile_x(lon: f64, zoom: u8) -> u32 {
     let tiles = f64::from(1_u32 << zoom);

@@ -72,7 +72,7 @@ docker compose up -d weather                  # back to real data
 | `DATABASE_URL`, `NATS_URL` | Database for identity, tracks and places; NATS for identity and tracks. Compose sets them |
 | `ARET_MAPS_DIR` | places: the maps folder (Compose mounts `ARET_MAPS_FOLDER` there); `PLACES_DATA_DIR` keeps the trail network |
 | `ROUTING_URL` | places: Valhalla; unset or down → planning answers 503 |
-| `WEATHER_REGION`, `WEATHER_DATA_DIR`, `WEATHER_FORECAST_REFRESH_HOURS` (6), `WEATHER_FORECAST_DAILY_CALLS` (8000, hard 24-h cap), `WEATHER_DEMO`, `RADAR_WMTS`, `OPEN_METEO_URL` | weather: area, storage, schedule, sources |
+| `WEATHER_REGION`, `WEATHER_DATA_DIR`, `WEATHER_FORECAST_REFRESH_HOURS` (6), `WEATHER_FORECAST_DAILY_CALLS` (8000, hard 24-h cap), `WEATHER_DEMO`, `RADAR_API`, `OPEN_METEO_URL` | weather: area, storage, schedule, sources |
 | `KRATOS_ADMIN_URL`, `ARET_KRATOS_WEBHOOK_SECRET` | identity: Kratos's admin API and the web hook secret |
 | `ARET_JWKS_PATH`, `ARET_JWT_ISSUER` | Every service: keys and issuer that verify session JWTs |
 | `ARET_PUBLIC_URL` | `.env`: the gateway's public address (Kratos's links, JWT issuer `<it>/kratos/`) |

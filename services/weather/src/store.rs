@@ -113,13 +113,15 @@ impl Store {
         tokio::fs::rename(&partial, &folder).await
     }
 
-    /// Saved radar frames newer than `since`, oldest first.
+    /// Saved radar frames newer than `since`, oldest first. A frame with a tile that isn't a PNG
+    /// (a damaged disk, a crash before the data reached it) is skipped whole: a hole would look like
+    /// no rain.
     pub async fn load_frames(&self, since: OffsetDateTime) -> Vec<Frame> {
         let mut frames = Vec::new();
         let Ok(mut folders) = tokio::fs::read_dir(self.dir.join(RADAR_DIR)).await else {
             return frames;
         };
-        while let Ok(Some(folder)) = folders.next_entry().await {
+        'frames: while let Ok(Some(folder)) = folders.next_entry().await {
             let id = folder.file_name().to_string_lossy().into_owned();
             let Some(time) = radar::parse_frame_id(&id) else {
                 continue;
@@ -136,8 +138,14 @@ impl Store {
                 let Some(tile) = parse_tile_name(&name) else {
                     continue;
                 };
-                if let Ok(png) = tokio::fs::read(file.path()).await {
-                    tiles.insert(tile, Bytes::from(png));
+                match tokio::fs::read(file.path()).await {
+                    Ok(png) if png.starts_with(b"\x89PNG") => {
+                        tiles.insert(tile, Bytes::from(png));
+                    }
+                    _ => {
+                        tracing::warn!(frame = id, tile = name, "damaged radar frame ignored");
+                        continue 'frames;
+                    }
                 }
             }
             frames.push(Frame { time, tiles });
@@ -293,6 +301,14 @@ mod tests {
             .await
             .expect("prune");
         assert!(!cut.exists());
+        // A complete frame with a damaged tile (e.g. emptied by a power cut): skipped whole
+        let damaged = dir.join(RADAR_DIR).join("202612011155");
+        std::fs::create_dir_all(&damaged).expect("damaged frame");
+        std::fs::write(damaged.join("8-135-92.png"), b"").expect("empty tile");
+        assert_eq!(
+            store.load_frames(datetime!(2026-12-01 09:00 UTC)).await,
+            vec![frame(new)]
+        );
         // Saving a frame again replaces it whole
         store.save_frame(&frame(new)).await.expect("save again");
         assert_eq!(

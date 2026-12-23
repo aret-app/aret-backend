@@ -3,7 +3,7 @@
 //!
 //! Data is fetched on a schedule for the whole region and served from memory: no hiker's request
 //! ever reaches a third party.
-//! - [`radar`]: Radar-DPC tiles every 5 minutes, the last 2 hours kept.
+//! - [`radar`]: Radar-DPC pictures every 5 minutes while someone looks, the last 2 hours kept.
 //! - [`forecast`]: an Open-Meteo grid every 3 hours.
 //! - [`route`]: arrival times along a route and the forecast at each.
 //!

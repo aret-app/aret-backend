@@ -1,10 +1,11 @@
-//! weather-svc end to end against fake sources: a WMTS that serves one PNG per tile and an
+//! weather-svc end to end against fake sources: a Radar-DPC API that serves GeoTIFF pictures and an
 //! Open-Meteo that forecasts rain from 13 hours after the start of the current hour.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use aret_auth::testing::TestKeys;
 use aret_weather::alerts::AlertSource;
@@ -18,7 +19,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Query;
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -59,13 +60,111 @@ async fn serve(app: Router) -> SocketAddr {
     address
 }
 
-/// WMTS GetTile: a 2 × 1 tile in Radar-DPC's colours: 30 mm/h (between green and yellow) on the
-/// left, the grey veil of the radar's area on the right; the zoom decides nothing.
-async fn fake_tile(Query(_): Query<HashMap<String, String>>) -> Vec<u8> {
-    let dpc = [125, 250, 0, 179, 0, 0, 0, 51];
-    aret_weather::palette::encode_rgba(&dpc, 2, 1)
-        .expect("encode")
-        .to_vec()
+/// A GeoTIFF as Radar-DPC's: rain rates on 10-km cells in its transverse Mercator (origin 12.5 E,
+/// 42 N on WGS 84, `geodetic` 4326), 400 km to 200 km east of 12.5 E: 30 mm/h west of the
+/// central meridian, no data (-9999) east of it.
+fn geotiff(geodetic: u16) -> Vec<u8> {
+    use tiff::tags::Tag;
+
+    let (width, height) = (60, 40);
+    let rain: Vec<f32> = (0..height)
+        .flat_map(|_| (0..width).map(|column| if column < 40 { 30.0 } else { -9999.0 }))
+        .collect();
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut encoder = tiff::encoder::TiffEncoder::new(&mut bytes).expect("encoder");
+    let mut image = encoder
+        .new_image::<tiff::encoder::colortype::Gray32Float>(width, height)
+        .expect("image");
+    let tags = image.encoder();
+    tags.write_tag(Tag::ModelPixelScaleTag, &[10_000.0, 10_000.0, 0.0][..])
+        .expect("tag");
+    tags.write_tag(
+        Tag::ModelTiepointTag,
+        &[0.0, 0.0, 0.0, -400_000.0, 400_000.0, 0.0][..],
+    )
+    .expect("tag");
+    let keys: [u16; 28] = [
+        1, 1, 0, 6, 1024, 0, 1, 1, 1025, 0, 1, 1, 2048, 0, 1, geodetic, 3075, 0, 1, 1, 3080, 34736,
+        1, 0, 3081, 34736, 1, 1,
+    ];
+    tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
+        .expect("tag");
+    tags.write_tag(Tag::GeoDoubleParamsTag, &[12.5, 42.0][..])
+        .expect("tag");
+    image.write_data(&rain).expect("data");
+    bytes.into_inner()
+}
+
+/// Requests a fake Radar-DPC answered: newest-picture questions, download links, downloads, and
+/// the most downloads at once.
+#[derive(Debug, Default)]
+struct Served {
+    latest: AtomicUsize,
+    links: AtomicUsize,
+    downloads: AtomicUsize,
+    running: AtomicUsize,
+    most_at_once: AtomicUsize,
+}
+
+/// A fake Radar-DPC API: the newest picture is `latest`, there is none at `gap`, and every
+/// picture is `picture`.
+async fn fake_radar(
+    latest: OffsetDateTime,
+    gap: Option<OffsetDateTime>,
+    picture: Vec<u8>,
+) -> (SocketAddr, Arc<Served>) {
+    let served = Arc::new(Served::default());
+    let (on_latest, on_link, on_download) = (
+        Arc::clone(&served),
+        Arc::clone(&served),
+        Arc::clone(&served),
+    );
+    let latest_ms = latest.unix_timestamp() * 1000;
+    let gap_ms = gap.map(|gap| gap.unix_timestamp() * 1000);
+    let app = Router::new()
+        .route(
+            "/findLastProductByType",
+            get(move |query: Query<HashMap<String, String>>| async move {
+                on_latest.latest.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(query.0["type"], "SRI");
+                Json(json!({"total": 1, "lastProducts": [
+                    {"productType": "SRI", "time": latest_ms, "period": "PT5M"}
+                ]}))
+            }),
+        )
+        .route(
+            "/downloadProduct",
+            axum::routing::post(
+                move |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
+                    on_link.links.fetch_add(1, Ordering::SeqCst);
+                    assert!(headers.contains_key("origin"), "the API wants an Origin");
+                    let date = body["productDate"].as_i64().expect("epoch ms");
+                    if Some(date) == gap_ms {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"error": "File non trovato"})),
+                        );
+                    }
+                    let host = headers["host"].to_str().expect("host").to_owned();
+                    (
+                        StatusCode::OK,
+                        Json(json!({"url": format!("http://{host}/s3/{date}.tif")})),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/s3/{file}",
+            get(move || async move {
+                let now = on_download.running.fetch_add(1, Ordering::SeqCst) + 1;
+                on_download.most_at_once.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                on_download.running.fetch_sub(1, Ordering::SeqCst);
+                on_download.downloads.fetch_add(1, Ordering::SeqCst);
+                picture
+            }),
+        );
+    (serve(app).await, served)
 }
 
 /// The pixels of a PNG.
@@ -115,8 +214,8 @@ fn app(state: AppState) -> Router {
     router(state, Arc::new(keys().verifier()))
 }
 
-/// Sends `request` as a logged-in hiker.
-async fn call(app: &Router, mut request: Request<Body>) -> (StatusCode, Vec<u8>) {
+/// `request` with a hiker's login.
+fn with_login(mut request: Request<Body>) -> Request<Body> {
     let login = format!(
         "Bearer {}",
         keys().token_for("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
@@ -124,7 +223,12 @@ async fn call(app: &Router, mut request: Request<Body>) -> (StatusCode, Vec<u8>)
     request
         .headers_mut()
         .insert(AUTHORIZATION, login.parse().expect("header value"));
-    call_as_anyone(app, request).await
+    request
+}
+
+/// Sends `request` as a logged-in hiker.
+async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
+    call_as_anyone(app, with_login(request)).await
 }
 
 /// Sends `request` as it is: no login added.
@@ -205,7 +309,8 @@ fn get_json(path: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn radar_frames_forecast_and_rain_along_a_route() {
-    let wmts = serve(Router::new().route("/wmts", get(fake_tile))).await;
+    let latest = radar::on_step(OffsetDateTime::now_utc());
+    let (dpc, _) = fake_radar(latest, None, geotiff(4326)).await;
     let meteo = serve(Router::new().route("/v1/forecast", get(fake_forecast))).await;
     let region = Region::default();
     let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
@@ -226,17 +331,33 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, _) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
-    // One radar frame: zoom 7 fetched (2 tiles over the pilot region), zooms 5 and 6 made from it
-    let source = RadarSource::try_new(&format!("http://{wmts}/wmts")).expect("client");
-    let now = radar::on_step(OffsetDateTime::now_utc());
-    let frame = source.frame(&region, now).await.expect("frame");
+    // One radar frame: zoom 7 rendered from the picture (2 tiles over the pilot region), zooms 5 and
+    // 6 made from it
+    let source = RadarSource::try_new(&format!("http://{dpc}")).expect("client");
+    assert_eq!(source.latest().await.expect("latest"), latest);
+    let frame = source
+        .frame(&region, latest)
+        .await
+        .expect("frame")
+        .expect("there");
     assert_eq!(region.tiles(7).len(), 2);
     assert_eq!(frame.tiles.len(), 6);
     state.radar.push(frame);
 
+    let response = app
+        .clone()
+        .oneshot(with_login(get_json("/v1/radar")))
+        .await
+        .expect("router never fails");
+    assert_eq!(
+        response.headers()[CACHE_CONTROL],
+        "private, max-age=60",
+        "the list changes every 5 minutes"
+    );
     let (_, body) = call(&app, get_json("/v1/radar")).await;
     let list: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(list["stale"], false);
+    assert_eq!(list["frames"][0]["id"], radar::frame_id(latest));
     assert_eq!(list["data"]["license"], "CC BY-SA");
     assert!(
         list["data"]["attribution"]
@@ -259,12 +380,37 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
                 .replace("{y}", &y.to_string())
         )
     };
-    let (status, png) = call(&app, get_json(&tile(7, 67, 46))).await;
-    assert_eq!(status, StatusCode::OK);
-    // Repainted in Aret's blue scale; the veil dropped
-    let mut expected = aret_weather::palette::rain_rgba(30.0).to_vec();
-    expected.extend([0, 0, 0, 0]);
-    assert_eq!(pixels(&png), expected);
+    // Tiles never change: the device keeps them; private, as they need the login
+    let response = app
+        .clone()
+        .oneshot(with_login(get_json(&tile(7, 67, 46))))
+        .await
+        .expect("router never fails");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[CACHE_CONTROL],
+        "private, max-age=7200, immutable"
+    );
+    assert!(
+        tile(7, 67, 46).contains(&radar::frame_id(latest)),
+        "one URL per frame"
+    );
+    // 8.4 to 11.25 E, all west of 12.5 E: rain everywhere, in Aret's blue scale
+    let rain = aret_weather::palette::rain_rgba(30.0);
+    let png = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    assert!(pixels(&png).chunks(4).all(|pixel| pixel == rain));
+    // 11.25 to 14.06 E: rain up to the central meridian (pixel 113's centre is 12.497 E), no data
+    // from pixel 114 (12.508 E) on
+    let (_, png) = call(&app, get_json(&tile(7, 68, 46))).await;
+    let row_pixels = pixels(&png);
+    let row: Vec<&[u8]> = row_pixels.chunks(4).take(256).collect();
+    assert_eq!(row[113], rain);
+    assert_eq!(row[114], [0, 0, 0, 0]);
+    // Zoom 5 keeps the rain
+    let (_, png) = call(&app, get_json(&tile(5, 16, 11))).await;
+    assert!(pixels(&png).chunks(4).any(|pixel| pixel == rain));
     let (status, _) = call(&app, get_json(&tile(7, 100, 46))).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "outside the region");
     let (status, _) = call(&app, get_json("/v1/radar/200001010000/8/135/92")).await;
@@ -490,45 +636,133 @@ async fn demo_mode_says_so_everywhere() {
     assert_eq!(forecast["data"]["license"], "none");
 }
 
+/// The frame ids `/v1/radar` lists.
+async fn listed(app: &Router) -> Vec<String> {
+    let (status, body) = call(app, get_json("/v1/radar")).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Value = serde_json::from_slice(&body).expect("json");
+    list["frames"]
+        .as_array()
+        .expect("frames")
+        .iter()
+        .map(|frame| frame["id"].as_str().expect("id").to_owned())
+        .collect()
+}
+
 #[tokio::test]
-async fn the_radar_is_fetched_only_while_someone_looks() {
-    // A fake Radar-DPC that counts the tiles it serves
-    let served = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&served);
-    let wmts = serve(Router::new().route(
-        "/wmts",
-        get(move |query: Query<HashMap<String, String>>| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            fake_tile(query)
+async fn the_first_look_fills_the_last_hour_and_a_restart_keeps_it() {
+    // Radar-DPC's newest picture is 10 minutes old, and it has none 25 minutes before that
+    let latest = radar::on_step(OffsetDateTime::now_utc()) - radar::STEP * 2;
+    let gap = latest - radar::STEP * 5;
+    let (dpc, served) = fake_radar(latest, Some(gap), geotiff(4326)).await;
+    let region = Region::default();
+    let dir = std::env::temp_dir().join(format!(
+        "aret-weather-radar-{}",
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    ));
+    let store = Store::try_new(&dir).expect("store");
+    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    let source = RadarSource::try_new(&format!("http://{dpc}")).expect("client");
+    let updates = tokio::spawn(radar::run_updates(
+        source.clone(),
+        region,
+        Arc::clone(&state.radar),
+        Some(store.clone()),
+    ));
+    let app = app(state);
+
+    // Nobody looks: nothing is fetched
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(served.latest.load(Ordering::SeqCst), 0);
+
+    // The first look answers at once with what there is (nothing), and wakes the fetcher
+    assert_eq!(listed(&app).await, Vec::<String>::new());
+    let mut frames = Vec::new();
+    for _ in 0..100 {
+        frames = listed(&app).await;
+        if frames.len() == 11 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The hour up to the newest picture, at the radar's own times, oldest first; the missing
+    // picture stays a gap, never filled with another
+    let expected: Vec<String> = (0..12)
+        .rev()
+        .map(|back| latest - radar::STEP * back)
+        .filter(|&time| time != gap)
+        .map(radar::frame_id)
+        .collect();
+    assert_eq!(frames, expected);
+    assert_eq!(served.latest.load(Ordering::SeqCst), 1);
+    assert_eq!(served.links.load(Ordering::SeqCst), 12);
+    assert_eq!(served.downloads.load(Ordering::SeqCst), 11);
+    assert!(served.most_at_once.load(Ordering::SeqCst) <= radar::PARALLEL);
+
+    // Looking again fetches nothing more until the next picture is due
+    listed(&app).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(served.latest.load(Ordering::SeqCst), 1);
+
+    // A restart (deploy): the saved frames are listed at once, before anything is fetched
+    updates.abort();
+    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    tokio::spawn(radar::run_updates(
+        source,
+        region,
+        Arc::clone(&state.radar),
+        Some(store),
+    ));
+    let restarted = Instant::now();
+    while state.radar.times().len() < 11 && restarted.elapsed().as_secs() < 5 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(listed(&self::app(state)).await, expected);
+    assert_eq!(served.downloads.load(Ordering::SeqCst), 11);
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[tokio::test]
+async fn the_frame_list_never_waits_for_radar_dpc() {
+    // A Radar-DPC that never answers
+    let dpc = serve(Router::new().route(
+        "/findLastProductByType",
+        get(|| async {
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            ""
         }),
     ))
     .await;
     let region = Region::default();
     let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
     tokio::spawn(radar::run_updates(
-        RadarSource::try_new(&format!("http://{wmts}/wmts")).expect("client"),
+        RadarSource::try_new(&format!("http://{dpc}")).expect("client"),
         region,
         Arc::clone(&state.radar),
         None,
     ));
     let app = app(state);
+    for _ in 0..2 {
+        let asked = Instant::now();
+        let (status, body) = call(&app, get_json("/v1/radar")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(asked.elapsed().as_millis() < 500, "{:?}", asked.elapsed());
+        let list: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(
+            (list["frames"].clone(), list["stale"].clone()),
+            (json!([]), json!(true))
+        );
+    }
+}
 
-    // Nobody looks: nothing is fetched
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(served.load(Ordering::SeqCst), 0);
-
-    // The first look wakes it and waits for the fresh frame: only zoom 7's tiles are fetched
-    let (status, body) = call(&app, get_json("/v1/radar")).await;
-    assert_eq!(status, StatusCode::OK);
-    let list: Value = serde_json::from_slice(&body).expect("json");
-    assert_eq!(list["frames"].as_array().map(Vec::len), Some(1));
-    assert_eq!(
-        (list["min_zoom"].clone(), list["max_zoom"].clone()),
-        (json!(5), json!(7))
-    );
-    assert_eq!(served.load(Ordering::SeqCst), region.tiles(7).len());
-
-    // Looking again within the hour doesn't fetch again within the same 5 minutes
-    call(&app, get_json("/v1/radar")).await;
-    assert_eq!(served.load(Ordering::SeqCst), region.tiles(7).len());
+#[tokio::test]
+async fn refuses_pictures_it_cannot_place() {
+    let latest = radar::on_step(OffsetDateTime::now_utc());
+    let region = Region::default();
+    // Another datum (ETRS89), or not a GeoTIFF at all: never drawn
+    for picture in [geotiff(4258), b"not a tiff".to_vec()] {
+        let (dpc, _) = fake_radar(latest, None, picture).await;
+        let source = RadarSource::try_new(&format!("http://{dpc}")).expect("client");
+        assert!(source.frame(&region, latest).await.is_err());
+    }
 }

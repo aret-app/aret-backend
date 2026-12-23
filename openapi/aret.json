@@ -1552,11 +1552,11 @@
           "weather"
         ],
         "summary": "`GET /v1/radar`: the radar frames of the last two hours, with their tile URLs.",
-        "description": "Rain radar frames of the last two hours (one every 5 minutes), oldest first, as map tiles over the region. Show the credit with the overlay and the frame's time.",
+        "description": "Rain radar frames of the last two hours (one every 5 minutes), oldest first, as map tiles over the region. Show the credit with the overlay and the frame's time. Answers at once with the frames at hand: after a pause the last hour is fetched in the background within seconds, so while `stale` ask again shortly.",
         "operationId": "radar",
         "responses": {
           "200": {
-            "description": "Frames, possibly none yet",
+            "description": "Frames, possibly none yet; cached 60 seconds on the device",
             "content": {
               "application/json": {
                 "schema": {
@@ -1621,7 +1621,7 @@
         ],
         "responses": {
           "200": {
-            "description": "256-pixel PNG; never changes, cached for 2 hours on the device",
+            "description": "256-pixel PNG; never changes (an observation, named by its frame id), cached for 2 hours on the device",
             "content": {
               "image/png": {
                 "schema": {
@@ -2567,7 +2567,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarFrame"
             },
-            "description": "Oldest first; empty until the first fetch."
+            "description": "Oldest first, 5 minutes apart except where Radar-DPC has no picture; once fetching has\nrun, they span at least the last hour. Empty until the first fetch."
           },
           "product": {
             "type": "string",
@@ -2615,14 +2615,20 @@
         "type": "object",
         "description": "One radar picture.",
         "required": [
+          "id",
           "time",
           "tiles"
         ],
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "Frame id (`YYYYMMDDhhmm`, UTC), part of the tile URLs. A frame's tiles never change: a\ndevice may keep them as long as the frame is listed.",
+            "example": "202612231430"
+          },
           "time": {
             "type": "string",
             "format": "date-time",
-            "description": "When weather-svc fetched it (RFC 3339, on a 5-minute step). The radar itself runs a few\nminutes behind."
+            "description": "The radar's observation time (RFC 3339, on a 5-minute step), as Radar-DPC stamps it."
           },
           "tiles": {
             "type": "string",

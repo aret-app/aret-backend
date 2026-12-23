@@ -26,7 +26,7 @@ pub const DEMO_ENV: &str = "WEATHER_DEMO";
 /// Time for a rain cell to cross the region.
 const CROSSING: Duration = Duration::from_secs(2 * 60 * 60);
 /// Tile side, pixels.
-const TILE: u32 = 256;
+const TILE: u32 = crate::region::TILE_SIZE;
 /// Hours of forecast, from midnight UTC.
 const FORECAST_HOURS: i64 = 72;
 
@@ -74,22 +74,12 @@ fn cells(region: &Region, time: OffsetDateTime) -> [Cell; 2] {
     ]
 }
 
-/// Longitude and latitude of a pixel's centre.
-fn pixel_position(tile: TileId, px: u32, py: u32) -> (f64, f64) {
-    let tiles = f64::from(1_u32 << tile.zoom);
-    let x = (f64::from(tile.x) + (f64::from(px) + 0.5) / f64::from(TILE)) / tiles;
-    let y = (f64::from(tile.y) + (f64::from(py) + 0.5) / f64::from(TILE)) / tiles;
-    let lon = x * 360.0 - 180.0;
-    let lat = (PI * (1.0 - 2.0 * y)).sinh().atan().to_degrees();
-    (lon, lat)
-}
-
 /// One 256-pixel PNG tile of the rain from `cells`.
 fn tile_png(tile: TileId, cells: &[Cell]) -> Bytes {
     let mut pixels = Vec::with_capacity((TILE * TILE * 4) as usize);
     for py in 0..TILE {
         for px in 0..TILE {
-            let (lon, lat) = pixel_position(tile, px, py);
+            let (lon, lat) = tile.pixel_position(px, py);
             let rain: f64 = cells.iter().map(|cell| cell.rain_at(lon, lat)).sum();
             pixels.extend_from_slice(&crate::palette::rain_rgba(rain));
         }
