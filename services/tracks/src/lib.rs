@@ -10,6 +10,9 @@
 //! - `GET /v1/tracks/{id}`: one track with all its points and breaks
 //! - `POST /v1/tracks/gpx?id=`: import a GPX file (same rules as `POST /v1/tracks`)
 //! - `GET /v1/tracks/{id}/gpx`: export a track as GPX 1.1
+//! - `DELETE /v1/tracks/{id}`: delete a track with its points and breaks; idempotent. A tombstone
+//!   (id, owner, time; kept [`store::TOMBSTONE_RETENTION_DAYS`] days) makes every later write to the
+//!   id answer 410 Gone, so a late batch or retry can't recreate it (aret-app#63)
 //!
 //! Account deletion (aret-backend#13): on `user.deleted` the service deletes all the user's tracks,
 //! keeps a tombstone so their still-valid tokens can't save new ones, and answers
@@ -63,7 +66,7 @@ impl FromRef<AppState> for Arc<JwtVerifier> {
 #[openapi(
     info(title = "aret-tracks", description = "Recorded tracks. Every call needs a Kratos session JWT."),
     paths(routes::create_track, routes::import_gpx, routes::list_tracks, routes::get_track, routes::export_gpx,
-        routes::append_points, routes::update_track),
+        routes::append_points, routes::update_track, routes::delete_track),
     components(schemas(aret_common::error::ProblemDetails)),
     modifiers(&BearerAuth),
 )]
@@ -79,7 +82,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tracks/gpx", post(routes::import_gpx))
         .route(
             "/v1/tracks/{id}",
-            get(routes::get_track).patch(routes::update_track),
+            get(routes::get_track)
+                .patch(routes::update_track)
+                .delete(routes::delete_track),
         )
         .route("/v1/tracks/{id}/points", post(routes::append_points))
         .route("/v1/tracks/{id}/gpx", get(routes::export_gpx))

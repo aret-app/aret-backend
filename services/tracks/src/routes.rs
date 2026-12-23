@@ -20,7 +20,7 @@ use crate::model::{
     NewTrack, PageCursor, PointBatch, TrackDetail, TrackPage, TrackSummary, TrackUpdate,
     ValidBatch, ValidTrack,
 };
-use crate::store::{self, AppendOutcome, SaveOutcome};
+use crate::store::{self, AppendOutcome, SaveOutcome, UpdateOutcome};
 
 /// Page size when the client doesn't ask for one.
 const DEFAULT_PAGE_SIZE: u32 = 20;
@@ -37,6 +37,7 @@ const MAX_PAGE_SIZE: u32 = 100;
         (status = 400, description = "Invalid track", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Another user's track has this id", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "The user deleted this track (DELETE): it stays deleted", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn create_track(
     State(pool): State<PgPool>,
@@ -70,6 +71,7 @@ pub struct GpxUploadQuery {
         (status = 400, description = "Invalid GPX or track", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "Another user's track has this id", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "The user deleted this track (DELETE): it stays deleted", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn import_gpx(
     State(pool): State<PgPool>,
@@ -140,6 +142,7 @@ async fn save(
             "this track id is already in use",
         )),
         SaveOutcome::OwnerDeleted => Err(ApiError::unauthorized("this account was deleted")),
+        SaveOutcome::TrackDeleted => Err(track_deleted()),
     }
 }
 
@@ -250,6 +253,7 @@ pub async fn get_track(
         (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "No such track for this user (a batch without points can't create one; another user's id)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 409, description = "The track is completed; set completed to false to resume it", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "The user deleted this track (DELETE): it stays deleted", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn append_points(
     State(pool): State<PgPool>,
@@ -281,6 +285,7 @@ pub async fn append_points(
             "a track can have at most 100000 points",
         )),
         AppendOutcome::OwnerDeleted => Err(ApiError::unauthorized("this account was deleted")),
+        AppendOutcome::TrackDeleted => Err(track_deleted()),
     }
 }
 
@@ -293,6 +298,7 @@ pub async fn append_points(
         (status = 400, description = "Invalid body", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "No such track for this user", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 410, description = "The user deleted this track (DELETE): it stays deleted", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn update_track(
     State(pool): State<PgPool>,
@@ -310,9 +316,44 @@ pub async fn update_track(
         .await
         .map_err(database_error)?
     {
-        Some(summary) => Ok(Json(summary)),
-        None => Err(ApiError::not_found("no such track")),
+        UpdateOutcome::Updated(summary) => Ok(Json(summary)),
+        UpdateOutcome::NotFound => Err(ApiError::not_found("no such track")),
+        UpdateOutcome::TrackDeleted => Err(track_deleted()),
     }
+}
+
+/// `DELETE /v1/tracks/{id}`: deletes one of the user's tracks with its points and breaks.
+/// Idempotent: 204 again for a track this user already deleted. Unknown ids and other users'
+/// tracks get the same 404, so nobody can probe ids. Later writes to the id answer 410.
+#[utoipa::path(delete, path = "/v1/tracks/{id}", tag = "tracks", security(("bearer" = [])),
+    params(("id" = Uuid, Path, description = "Track id")),
+    responses(
+        (status = 204, description = "Deleted (now, or already by an earlier call)"),
+        (status = 401, description = "Missing or invalid token", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "No such track for this user", body = ProblemDetails, content_type = "application/problem+json"),
+    ))]
+pub async fn delete_track(
+    State(pool): State<PgPool>,
+    user: AuthenticatedUser,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<StatusCode, ApiError> {
+    let owner = owner_id(&user)?;
+    let Ok(Path(id)) = id else {
+        return Err(ApiError::not_found("no such track"));
+    };
+    if store::delete_track(&pool, owner, id)
+        .await
+        .map_err(database_error)?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::not_found("no such track"))
+    }
+}
+
+/// 410: the user deleted this track; the app drops its pending uploads for it.
+fn track_deleted() -> ApiError {
+    ApiError::new(StatusCode::GONE, "this track was deleted")
 }
 
 /// The owner id for stored tracks: the Kratos identity id from the token.

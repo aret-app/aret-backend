@@ -206,6 +206,7 @@ Every route needs a session JWT (see *Login check*). JSON, errors as problem+jso
 | `GET /v1/tracks/{id}` | One track with all points (time order) and breaks; other users' tracks → 404 |
 | `POST /v1/tracks/gpx?id=&title=` | Import a **GPX** file (body, `application/gpx+xml`): first `<trk>`, all segments joined; same rules and answers as `POST /v1/tracks`. Missing elevations are interpolated; points without time are rejected (a planned route, not a recording). |
 | `GET /v1/tracks/{id}/gpx` | Export as **GPX 1.1** download (`aret-<date>-<id>.gpx`) |
+| `DELETE /v1/tracks/{id}` | **Delete** a track with its points and breaks (also one still in progress) → **204**, again **204** on a retry. Unknown ids and other users' tracks → 404, the same answer, so ids can't be probed. A **tombstone** (id, owner, time: nothing else) is kept **90 days**, then removed by a job every 6 hours; until then every write to the id (batch, upload, GPX import, PATCH) answers **410 Gone**, so a phone that was offline can't bring the track back, and drops its pending uploads. Tombstones go with the account on `user.deleted`. Deletion takes the owner's exclusive lock (writes take it shared), so a batch racing it either lands first and is deleted, or sees the tombstone. |
 
 Summaries carry `completed`, `route` (or null) and `break_count`; whole uploads and GPX imports are
 completed, without route. The server recomputes **distance** (PostGIS, on the WGS 84 ellipsoid) and
