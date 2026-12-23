@@ -1,7 +1,7 @@
 //! Accounts identity-svc knows about: `user.created` for each new one, and the deletion state of
 //! deleted ones.
 //!
-//! Deleting an account has two steps (ADR-0020):
+//! Deleting an account has two steps:
 //! 1. **Requested** ([`request_deletion`]): the account is disabled at once and its erasure
 //!    scheduled after a grace period ([`GRACE_PERIOD`], 30 days), during which support can restore
 //!    it ([`cancel_deletion`]). Nothing is announced to the other services yet.

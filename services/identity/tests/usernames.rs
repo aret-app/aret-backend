@@ -1,4 +1,4 @@
-//! Usernames (ADR-0021): the 30-day rules and the Kratos check web hook, against a real PostgreSQL.
+//! Usernames: the 30-day rules and the Kratos check web hook, against a real PostgreSQL.
 
 use std::sync::Arc;
 

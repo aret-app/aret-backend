@@ -20,7 +20,7 @@ pub struct Region {
 }
 
 impl Default for Region {
-    /// The pilot region of the maps (aret-maps `config/pilot-region.env`, ADR-0014).
+    /// The pilot region of the maps (aret-maps `config/pilot-region.env`).
     fn default() -> Self {
         Self {
             west: 9.29,

@@ -1,4 +1,4 @@
-//! Events between Aret services (ADR-0009): what happened, published on NATS JetStream.
+//! Events between Aret services: what happened, published on NATS JetStream.
 //!
 //! - [`Event`] / [`Envelope`]: the event types and their wire format (JSON)
 //! - [`outbox`]: the transactional outbox. A service writes the event in the same database
@@ -6,7 +6,7 @@
 //! - [`jetstream`]: the NATS JetStream publisher and stream setup
 //! - [`consumer`]: durable JetStream consumers that run a handler for each event
 //!
-//! Events carry ids only, never personal data (spec §10).
+//! Events carry ids only, never personal data.
 
 pub mod consumer;
 pub mod jetstream;

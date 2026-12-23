@@ -6,7 +6,7 @@
 //!   lost (identity-svc restarting, a network error)
 //! - disables in Kratos any account waiting for erasure that isn't disabled yet (the first attempt
 //!   failed)
-//! - erases the accounts whose grace period has ended ([`erase_due`], ADR-0020)
+//! - erases the accounts whose grace period has ended ([`erase_due`])
 //! - deletes from Kratos any erased account still there (the first attempt failed)
 //! - forgets erased accounts' usernames once their 30-day reservation is over
 //! - warns about erased accounts whose purge some service hasn't confirmed

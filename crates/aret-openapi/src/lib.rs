@@ -1,5 +1,5 @@
 //! The merged OpenAPI 3.1 spec of the Aret API, as clients see it through the gateway
-//! (aret-backend#5, spec §6.3): each service's spec, generated from its handlers, under its gateway
+//! (aret-backend#5): each service's spec, generated from its handlers, under its gateway
 //! prefix (`/api/identity`, `/api/tracks`, `/api/places`, `/api/weather`).
 //!
 //! The spec is committed as `openapi/aret.json` and the iOS app generates its client from it

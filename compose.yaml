@@ -64,7 +64,7 @@ services:
         condition: service_healthy
     restart: "no"
 
-  nats:   # event bus, ADR-0009
+  nats:   # event bus
     build: dev/nats   # NATS + Alpine's security fixes (dev/nats/Dockerfile)
     image: aret-nats:dev
     pull_policy: build
@@ -94,7 +94,7 @@ services:
     ports:
       - "127.0.0.1:8025:8025"   # web UI (SMTP 1025 stays inside the stack)
 
-  # ---------------------------------------------------------------- identity (ADR-0008)
+  # ---------------------------------------------------------------- identity
   kratos-migrate:   # one-shot: creates/updates Kratos's tables, then exits
     # Ory's Kratos rebuilt with its vulnerable libraries updated (dev/kratos-build/Dockerfile)
     build: dev/kratos-build
@@ -218,7 +218,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  places:   # aret-backend#24: place and route search from the aret-maps catalogue (ADR-0017)
+  places:   # aret-backend#24: place and route search from the aret-maps catalogue
     build:
       context: .
       args:
@@ -254,7 +254,7 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  weather:   # aret-backend#26/#27: rain radar and rain along a route (ADR-0018); no database
+  weather:   # aret-backend#26/#27: rain radar and rain along a route; no database
     build:
       context: .
       args:
@@ -266,7 +266,7 @@ services:
     environment:
       RUST_LOG: info
       # Defaults: the maps' pilot region, Radar-DPC's public WMTS, Open-Meteo's public API.
-      # Fetched on a schedule for the whole region, never per request (ADR-0017).
+      # Fetched on a schedule for the whole region, never per request.
       # WEATHER_REGION in .env sets the area as west,south,east,north (unset: the pilot region, in
       # services/weather/src/region.rs); all of Italy is 6.6,35.4,18.6,47.1
       WEATHER_REGION: ${WEATHER_REGION:-}
@@ -290,7 +290,7 @@ services:
       - "127.0.0.1:8084:8080"
     restart: unless-stopped
 
-  routing:   # Valhalla (ADR-0006): routes over every path, track and road, for "plan your own route"
+  routing:   # Valhalla: routes over every path, track and road, for "plan your own route"
     # Valhalla 3.9.3 (MIT; amd64 + arm64) + Ubuntu's security fixes (dev/valhalla/Dockerfile)
     build: dev/valhalla
     image: aret-valhalla:dev
@@ -302,7 +302,7 @@ services:
       - ${ARET_MAPS_FOLDER:-./dev/maps}/routing:/custom_files
     environment:
       use_tiles_ignore_pbf: "True"
-      # No Valhalla elevation data (ADR-0019): we read elevation from TINITALY ourselves, so it would
+      # No Valhalla elevation data: we read elevation from TINITALY ourselves, so it would
       # only weigh hills when choosing between routes, for a few GB of extra files for all of Italy
       build_elevation: "False"
       build_admins: "True"        # country access rules for pedestrians
@@ -310,7 +310,7 @@ services:
       use_default_speeds_config: "False"   # car speeds, not needed for walking
       server_threads: "2"         # Colima's 4 GB VM: more threads, more memory while building
     # Cap Valhalla's tile cache at 256 MB (default 1 GB) so it can't grow into the backend's memory on
-    # a 4 GB server (ADR-0019), then start the image as usual. The image keeps this key when it
+    # a 4 GB server, then start the image as usual. The image keeps this key when it
     # refreshes its config.
     entrypoint:
       - /bin/sh

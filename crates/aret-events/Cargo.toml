@@ -1,6 +1,6 @@
 [package]
 name = "aret-events"
-description = "Events between Aret services: types, transactional outbox, NATS JetStream relay (ADR-0009)"
+description = "Events between Aret services: types, transactional outbox, NATS JetStream relay"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

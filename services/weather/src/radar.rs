@@ -3,8 +3,8 @@
 //!
 //! Its public WMTS tile service serves only the latest picture, so weather-svc fetches the tiles
 //! over the region every 5 minutes and keeps the last two hours itself: the app gets an animation,
-//! and the Protezione Civile sees one fetch per tile per 5 minutes however many hikers look
-//! (ADR-0018). Tiles are repainted in Aret's blue rain scale ([`crate::palette`]).
+//! and the Protezione Civile sees one fetch per tile per 5 minutes however many hikers look.
+//! Tiles are repainted in Aret's blue rain scale ([`crate::palette`]).
 //!
 //! Kept light for a public service: only zoom 7 is fetched (35 tiles for all of Italy; the radar
 //! sees about 1 km, as much as a zoom-7 pixel), zooms 5 and 6 are made from it, and nothing is

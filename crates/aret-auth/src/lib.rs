@@ -1,4 +1,4 @@
-//! Request authentication for Aret services — ADR-0008 (self-hosted Ory Kratos).
+//! Request authentication for Aret services (self-hosted Ory Kratos).
 //!
 //! Kratos turns a login into a short-lived **session JWT** (`GET /sessions/whoami?tokenize_as=aret`,
 //! signed ES256). Services verify it themselves with Kratos's *public* keys, so they never call

@@ -1,6 +1,6 @@
 [package]
 name = "aret-weather"
-description = "weather-svc: rain radar and rain forecast along a route, cached for the region (ADR-0018)"
+description = "weather-svc: rain radar and rain forecast along a route, cached for the region"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

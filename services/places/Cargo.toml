@@ -1,6 +1,6 @@
 [package]
 name = "aret-places"
-description = "places-svc: place and route search from the aret-maps catalogue (ADR-0017)"
+description = "places-svc: place and route search from the aret-maps catalogue"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

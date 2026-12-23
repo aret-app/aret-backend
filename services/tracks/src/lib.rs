@@ -61,7 +61,7 @@ impl FromRef<AppState> for Arc<JwtVerifier> {
     }
 }
 
-/// The tracks API as OpenAPI 3.1, generated from the handlers (spec §6.3).
+/// The tracks API as OpenAPI 3.1, generated from the handlers.
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(title = "aret-tracks", description = "Recorded tracks. Every call needs a Kratos session JWT."),

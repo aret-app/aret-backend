@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db::migrate(&pool).await?;
     tracing::info!("database migrations applied");
 
-    // Route planning (Valhalla, ADR-0006) is optional: without ROUTING_URL, /v1/plan answers 503
+    // Route planning (Valhalla) is optional: without ROUTING_URL, /v1/plan answers 503
     let routing = match std::env::var(plan::ROUTING_ENV) {
         Ok(url) => Some(plan::Routing::new(&url)?),
         Err(_) => None,

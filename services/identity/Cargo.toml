@@ -1,6 +1,6 @@
 [package]
 name = "aret-identity"
-description = "identity-svc: thin adapter for Ory Kratos (ADR-0008)"
+description = "identity-svc: thin adapter for Ory Kratos"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

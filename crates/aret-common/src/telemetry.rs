@@ -3,7 +3,7 @@
 //! - Level: `RUST_LOG` (default `info`), e.g. `RUST_LOG=debug` or `RUST_LOG=aret_tracks=debug,info`.
 //! - Format: human-readable; JSON when `ARET_LOG_FORMAT=json` (containers, for log collectors).
 //!
-//! Never log personal data such as emails, tokens or exact locations (spec §12).
+//! Never log personal data such as emails, tokens or exact locations.
 
 use tracing_subscriber::{EnvFilter, fmt};
 

@@ -1,8 +1,8 @@
-//! weather-svc: rain radar and rain along a route for the region (ADR-0018, aret-backend#26,
+//! weather-svc: rain radar and rain along a route for the region (aret-backend#26,
 //! aret-backend#27).
 //!
 //! Data is fetched on a schedule for the whole region and served from memory: no hiker's request
-//! ever reaches a third party (ADR-0017).
+//! ever reaches a third party.
 //! - [`radar`]: Radar-DPC tiles every 5 minutes, the last 2 hours kept.
 //! - [`forecast`]: an Open-Meteo grid every 3 hours.
 //! - [`route`]: arrival times along a route and the forecast at each.
@@ -77,13 +77,13 @@ pub fn http_client() -> Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
-/// The weather API as OpenAPI 3.1 (spec §6.3). Public: no login.
+/// The weather API as OpenAPI 3.1. Public: no login.
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
         title = "aret-weather",
         description = "Rain radar and rain forecast along a route for the region, fetched on a \
-        schedule and served from Aret's own copy (ADR-0018). Every call needs a login. Numbers \
+        schedule and served from Aret's own copy. Every call needs a login. Numbers \
         only: never present an answer as a promise of dry weather."
     ),
     paths(api::radar, api::radar_tile, api::forecast, api::route_rain),

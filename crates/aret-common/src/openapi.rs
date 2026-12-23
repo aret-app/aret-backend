@@ -1,4 +1,4 @@
-//! OpenAPI pieces shared by the services (spec §6.3, aret-backend#5).
+//! OpenAPI pieces shared by the services (aret-backend#5).
 
 use utoipa::Modify;
 use utoipa::openapi::OpenApi;

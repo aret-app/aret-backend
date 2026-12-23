@@ -1,5 +1,5 @@
-//! places-svc — place and route search from our own copy of OpenStreetMap (ADR-0017,
-//! aret-backend#24).
+//! places-svc — place and route search from our own copy of OpenStreetMap
+//! (aret-backend#24).
 //!
 //! aret-maps builds a catalogue of places and pre-built routes every week, and the servers download it
 //! into the maps folder with the map tiles; [`catalogue`] loads each new build into PostGIS, [`api`]
@@ -109,14 +109,14 @@ impl AppState {
     }
 }
 
-/// The places API as OpenAPI 3.1, generated from the handlers and [`schema`] (spec §6.3). Every
+/// The places API as OpenAPI 3.1, generated from the handlers and [`schema`]. Every
 /// call needs a login. Every answer carries the OpenStreetMap credit and licence (`data`).
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(
         title = "aret-places",
         description = "Place search, pre-built routes, tours, route planning and the map \
-        tiles from Aret's own OpenStreetMap data (ADR-0017, ADR-0006). Every call needs a login."
+        tiles from Aret's own OpenStreetMap data. Every call needs a login."
     ),
     paths(
         api::search_places,
