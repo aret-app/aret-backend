@@ -169,7 +169,7 @@
           "places"
         ],
         "summary": "`GET /v1/places?q=`.",
-        "description": "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; peaks, passes and huts before villages; a comune, province, province code or region among the words (\"Monte Croce LU\") ranks the places there higher. No water points.",
+        "description": "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; peaks, passes and huts before villages; a comune, province, province code or region among the words (\"Monte Croce LU\") ranks the places there higher. With `near=<lon>,<lat>`, among comparable names the nearer places first: the score gains 0.15 / (1 + d / 10 km), d the distance from `near`: at most 0.15, less than an exact name's 1.0 or a typed area's 0.2, so an exact name far away still beats a poorer one nearby. No water points.",
         "operationId": "search_places",
         "parameters": [
           {
@@ -190,6 +190,15 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "near",
+            "in": "query",
+            "description": "`longitude,latitude` in Italy, e.g. the map's centre: among comparable names, places nearer\nto it first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -204,7 +213,7 @@
             }
           },
           "400": {
-            "description": "q must be 2 to 100 characters",
+            "description": "q must be 2 to 100 characters; near must be longitude,latitude in Italy",
             "content": {
               "application/problem+json": {
                 "schema": {

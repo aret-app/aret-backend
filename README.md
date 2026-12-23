@@ -267,7 +267,7 @@ needs a login** (`Authorization: Bearer <session JWT>`, 401 otherwise); every an
 
 | Route | What it does |
 |---|---|
-| `GET /v1/places?q=pania dela croce&limit=` | Places by name: typo-, case- and accent-tolerant (`pg_trgm` + `unaccent`), exact and prefix matches first, peaks/passes/huts before villages. No springs or drinking water (below) |
+| `GET /v1/places?q=pania dela croce&limit=&near=lon,lat` | Places by name: typo-, case- and accent-tolerant (`pg_trgm` + `unaccent`), exact and prefix matches first, peaks/passes/huts before villages; with `near`, the nearest of comparable names first (+0.15 / (1 + km / 10)). No springs or drinking water (below) |
 | `GET /v1/routes?near=node/3140315349` (or `?lat=&lon=`, `&radius_m=`) | Routes that **reach** the place (≤ 200 m) first, then routes **nearby** (default 3 km, at most 10 km); each with length, ascent, descent, highest point, walking time, difficulty, `complete`, start point |
 | `GET /v1/routes/{osm_id}` | One route: all fields, GeoJSON geometry, elevation profiles |
 | `GET /v1/routes/{osm_id}/gpx` | The route as GPX 1.1 (one segment per line; gaps stay gaps), with the OpenStreetMap credit |
