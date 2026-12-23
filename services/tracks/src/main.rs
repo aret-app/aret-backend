@@ -10,6 +10,7 @@ use aret_common::{server, telemetry};
 use aret_events::jetstream::{self, JetStreamPublisher};
 use aret_events::{consumer, outbox};
 use aret_tracks::{AppState, db, store};
+use sqlx::PgPool;
 
 /// Port used when `ARET_HTTP_ADDR` is not set.
 const DEFAULT_PORT: u16 = 8082;
@@ -17,6 +18,8 @@ const DEFAULT_PORT: u16 = 8082;
 const RELAY_IDLE_INTERVAL: Duration = Duration::from_secs(1);
 /// Durable JetStream consumer that purges deleted users' tracks.
 const PURGE_CONSUMER: &str = "tracks-purge";
+/// How often tombstones of deleted tracks past their retention are removed.
+const TOMBSTONE_EXPIRY_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -49,9 +52,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await;
     });
 
+    tokio::spawn(expire_tombstones(pool.clone()));
+
     let app = server::base_router(&config).merge(aret_tracks::router(AppState { pool, verifier }));
     server::serve(app, &config).await?;
     Ok(())
+}
+
+/// Removes expired tombstones of deleted tracks now and every [`TOMBSTONE_EXPIRY_INTERVAL`];
+/// a failure is logged and retried next time.
+async fn expire_tombstones(pool: PgPool) {
+    let mut interval = tokio::time::interval(TOMBSTONE_EXPIRY_INTERVAL);
+    loop {
+        interval.tick().await;
+        match store::expire_tombstones(&pool).await {
+            Ok(0) => {}
+            Ok(expired) => tracing::info!(expired, "removed expired track tombstones"),
+            Err(error) => tracing::error!(%error, "expiring track tombstones failed"),
+        }
+    }
 }
 
 /// The value of environment variable `name`, or an error naming it.

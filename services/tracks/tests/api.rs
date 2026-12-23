@@ -1002,3 +1002,248 @@ async fn migration_moves_existing_points_into_their_table() {
     );
     db.drop_database().await;
 }
+
+// ---- deleting a track (aret-app#63)
+
+fn track_uri(id: Uuid) -> String {
+    format!("/v1/tracks/{id}")
+}
+
+/// Tombstones of deleted tracks in the database.
+async fn tombstone_count(db: &TestDb) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM deleted_tracks")
+        .fetch_one(&db.pool)
+        .await
+        .expect("count tombstones")
+}
+
+/// A live track of `user` with two points and a break.
+async fn live_track(api: &TestApi, user: Uuid, id: Uuid) {
+    let batch = json!({
+        "points": [fix(0, 0.0, Some(1000.0)), fix(5, 1.0, Some(1010.0))],
+        "breaks": [{ "started_at": "2026-08-01T08:01:00Z", "ended_at": null, "lat": 44.0, "lon": 10.3 }],
+    });
+    let (status, body) = api
+        .send(Some(user), "POST", &points_uri(id), Some(batch))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn the_owner_deletes_a_track_with_its_points_and_breaks() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    // Not completed: the owner may delete a hike still in progress
+    live_track(&api, user, id).await;
+    assert_eq!(row_count(&db, "track_breaks", id).await, 1);
+
+    let (status, body) = api.send(Some(user), "DELETE", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(body, Value::Null);
+    assert_eq!(track_count(&db, user).await, 0);
+    assert_eq!(row_count(&db, "track_points", id).await, 0);
+    assert_eq!(row_count(&db, "track_breaks", id).await, 0);
+    let (status, _) = api.send(Some(user), "GET", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, page) = api.send(Some(user), "GET", "/v1/tracks", None).await;
+    assert_eq!(page["items"], json!([]));
+
+    // A retry after a lost answer
+    let (status, _) = api.send(Some(user), "DELETE", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(tombstone_count(&db).await, 1);
+
+    let (status, _) = api.send(None, "DELETE", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn nobody_can_delete_or_probe_another_users_track() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (owner, stranger, id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (status, _) = api
+        .send(Some(owner), "POST", "/v1/tracks", Some(hike(id, 0)))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let theirs = api
+        .send(Some(stranger), "DELETE", &track_uri(id), None)
+        .await;
+    let unknown = api
+        .send(Some(stranger), "DELETE", &track_uri(Uuid::new_v4()), None)
+        .await;
+    assert_eq!(theirs.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        theirs, unknown,
+        "the same answer: no hint that the id exists"
+    );
+    assert_eq!(track_count(&db, owner).await, 1, "untouched");
+
+    let (status, _) = api.send(Some(owner), "DELETE", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let after = api
+        .send(Some(stranger), "DELETE", &track_uri(id), None)
+        .await;
+    assert_eq!(after, unknown, "nor that it was deleted");
+    // Another user's deleted id stays taken, answered as before the deletion
+    let (status, _) = api
+        .send(Some(stranger), "POST", "/v1/tracks", Some(hike(id, 0)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = api
+        .send(
+            Some(stranger),
+            "POST",
+            &points_uri(id),
+            Some(json!({ "points": [fix(0, 0.0, None)] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = api
+        .send(
+            Some(stranger),
+            "PATCH",
+            &track_uri(id),
+            Some(json!({ "completed": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(track_count(&db, stranger).await, 0);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn late_writes_never_bring_a_deleted_track_back() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    live_track(&api, user, id).await;
+    let (status, _) = api.send(Some(user), "DELETE", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let late_batch = json!({ "points": [fix(10, 2.0, None)] });
+    let (status, problem) = api
+        .send(Some(user), "POST", &points_uri(id), Some(late_batch))
+        .await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(problem["status"], 410);
+    assert_eq!(problem["detail"], "this track was deleted");
+    let (status, _) = api
+        .send(Some(user), "POST", "/v1/tracks", Some(hike(id, 0)))
+        .await;
+    assert_eq!(status, StatusCode::GONE, "whole upload");
+    let (status, _) = api
+        .send(
+            Some(user),
+            "PATCH",
+            &track_uri(id),
+            Some(json!({ "completed": true, "title": "Renamed" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::GONE, "rename or finish");
+    let (status, content_type, _) = api
+        .send_raw(
+            user,
+            "POST",
+            &format!("/v1/tracks/gpx?id={id}"),
+            SAMPLE_GPX.to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::GONE, "GPX import");
+    assert_eq!(content_type, "application/problem+json");
+
+    assert_eq!(track_count(&db, user).await, 0);
+    assert_eq!(row_count(&db, "track_points", id).await, 0);
+    db.drop_database().await;
+}
+
+/// Batches still in flight while the owner deletes the track (the phone syncing at that moment)
+/// never leave anything behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn batches_racing_a_deletion_leave_nothing_behind() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = Arc::new(TestApi::new(&db));
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    live_track(&api, user, id).await;
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for minute in 10..30 {
+        let api = Arc::clone(&api);
+        tasks.spawn(async move {
+            let batch = json!({ "points": [fix(minute, 2.0, None)] });
+            let (status, _) = api
+                .send(Some(user), "POST", &points_uri(id), Some(batch))
+                .await;
+            assert!(
+                status == StatusCode::OK || status == StatusCode::GONE,
+                "unexpected {status}"
+            );
+        });
+    }
+    let deleter = Arc::clone(&api);
+    tasks.spawn(async move {
+        let (status, _) = deleter
+            .send(Some(user), "DELETE", &track_uri(id), None)
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    });
+    while let Some(result) = tasks.join_next().await {
+        result.expect("task finished");
+    }
+
+    assert_eq!(track_count(&db, user).await, 0);
+    assert_eq!(row_count(&db, "track_points", id).await, 0);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn tombstones_go_with_the_account_and_expire() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (leaving, staying) = (Uuid::new_v4(), Uuid::new_v4());
+    let (old, recent, leaving_track) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (user, id) in [(staying, old), (staying, recent), (leaving, leaving_track)] {
+        live_track(&api, user, id).await;
+        let (status, _) = api.send(Some(user), "DELETE", &track_uri(id), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(tombstone_count(&db).await, 3);
+
+    aret_tracks::store::purge_user(&db.pool, leaving)
+        .await
+        .expect("purge");
+    assert_eq!(
+        tombstone_count(&db).await,
+        2,
+        "the account's tombstones go with it"
+    );
+
+    sqlx::query("UPDATE deleted_tracks SET deleted_at = now() - interval '91 days' WHERE id = $1")
+        .bind(old)
+        .execute(&db.pool)
+        .await
+        .expect("age a tombstone");
+    let expired = aret_tracks::store::expire_tombstones(&db.pool)
+        .await
+        .expect("expire");
+    assert_eq!(expired, 1);
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM deleted_tracks")
+        .fetch_all(&db.pool)
+        .await
+        .expect("read tombstones");
+    assert_eq!(left, vec![recent]);
+    db.drop_database().await;
+}

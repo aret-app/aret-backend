@@ -24,7 +24,14 @@ pub enum SaveOutcome {
     IdTakenByAnotherUser,
     /// The owner deleted their account (their token is still valid for a few minutes).
     OwnerDeleted,
+    /// The owner deleted this track ([`delete_track`]): it stays deleted.
+    TrackDeleted,
 }
+
+/// How long a deleted track's tombstone is kept, in days: long enough for a phone that was offline
+/// for weeks to learn that its pending uploads are gone (410), short enough not to keep even ids
+/// forever (data minimisation). After that a very late upload of the same id would be a new track.
+pub const TOMBSTONE_RETENTION_DAYS: i32 = 90;
 
 /// Locks `owner`'s data until the transaction ends: shared for saving a track, exclusive for the
 /// purge. A save that started before the purge finishes first (and is then purged); a save after
@@ -43,7 +50,8 @@ async fn lock_owner(
     Ok(())
 }
 
-/// Deletes every track of a deleted user, remembers the deletion (so their still-valid tokens
+/// Deletes every track of a deleted user (and the tombstones of tracks they deleted), remembers the
+/// deletion (so their still-valid tokens
 /// can't add new ones) and queues `purge.completed`, all in one transaction. Idempotent: a repeated
 /// `user.deleted` deletes nothing more and queues no new event. Returns the number of tracks
 /// deleted.
@@ -51,6 +59,10 @@ pub async fn purge_user(pool: &PgPool, user_id: Uuid) -> Result<u64, sqlx::Error
     let mut transaction = pool.begin().await?;
     lock_owner(&mut transaction, user_id, true).await?;
     sqlx::query("INSERT INTO deleted_users (user_id) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await?;
+    sqlx::query("DELETE FROM deleted_tracks WHERE owner_id = $1")
         .bind(user_id)
         .execute(&mut *transaction)
         .await?;
@@ -93,6 +105,60 @@ async fn lock_owner_for_saving(
         .await
 }
 
+/// Owner of track `id`'s tombstone, if the track was deleted ([`delete_track`]). Writes check it
+/// after taking the owner lock, so they always see a deletion that committed before them.
+async fn deleted_track_owner(
+    connection: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT owner_id FROM deleted_tracks WHERE id = $1")
+        .bind(id)
+        .fetch_optional(connection)
+        .await
+}
+
+/// Deletes one track of `owner` with its points and breaks (cascade), and keeps a tombstone (id,
+/// owner, time) so that no later write can recreate it. True if the track is gone for this owner:
+/// deleted now, or earlier (a retry); false if `owner` never had it (unknown, or another user's).
+pub async fn delete_track(pool: &PgPool, owner: Uuid, id: Uuid) -> Result<bool, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    // Exclusive: an upload, batch or rename of this owner still running finishes first (and is
+    // deleted here); one arriving later sees the tombstone
+    lock_owner(&mut transaction, owner, true).await?;
+    let deleted = sqlx::query("DELETE FROM tracks WHERE id = $1 AND owner_id = $2")
+        .bind(id)
+        .bind(owner)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+    let gone: bool = if deleted > 0 {
+        sqlx::query(
+            "INSERT INTO deleted_tracks (id, owner_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(owner)
+        .execute(&mut *transaction)
+        .await?;
+        true
+    } else {
+        deleted_track_owner(&mut transaction, id).await? == Some(owner)
+    };
+    transaction.commit().await?;
+    Ok(gone)
+}
+
+/// Removes tombstones older than [`TOMBSTONE_RETENTION_DAYS`]; returns how many.
+pub async fn expire_tombstones(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let expired = sqlx::query(
+        "DELETE FROM deleted_tracks WHERE deleted_at < now() - make_interval(days => $1)",
+    )
+    .bind(TOMBSTONE_RETENTION_DAYS)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(expired)
+}
+
 /// Stores a validated track for `owner`, completed; idempotent on the track id.
 pub async fn save_track(
     pool: &PgPool,
@@ -102,6 +168,12 @@ pub async fn save_track(
     let mut transaction = pool.begin().await?;
     if lock_owner_for_saving(&mut transaction, owner).await? {
         return Ok(SaveOutcome::OwnerDeleted);
+    }
+    match deleted_track_owner(&mut transaction, track.id).await? {
+        Some(deleted_by) if deleted_by == owner => return Ok(SaveOutcome::TrackDeleted),
+        // Another user's deleted track: its id stays taken until the tombstone expires
+        Some(_) => return Ok(SaveOutcome::IdTakenByAnotherUser),
+        None => {}
     }
     // The summary columns are placeholders until `update_stats` below
     let created: Option<Uuid> = sqlx::query_scalar(
@@ -149,6 +221,8 @@ pub enum AppendOutcome {
     TooManyPoints,
     /// The owner deleted their account (their token is still valid for a few minutes).
     OwnerDeleted,
+    /// The owner deleted this track ([`delete_track`]): nothing appended.
+    TrackDeleted,
 }
 
 /// Appends a batch to a live track of `owner`, creating the track (not completed) if the batch
@@ -163,6 +237,11 @@ pub async fn append_points(
     let mut transaction = pool.begin().await?;
     if lock_owner_for_saving(&mut transaction, owner).await? {
         return Ok(AppendOutcome::OwnerDeleted);
+    }
+    match deleted_track_owner(&mut transaction, id).await? {
+        Some(deleted_by) if deleted_by == owner => return Ok(AppendOutcome::TrackDeleted),
+        Some(_) => return Ok(AppendOutcome::NotFound),
+        None => {}
     }
     if let Some(first) = batch.points.first() {
         // Title and route only count on creation; the summary columns are placeholders until
@@ -235,15 +314,33 @@ pub async fn append_points(
     Ok(AppendOutcome::Appended(summary))
 }
 
-/// Sets the completed flag (and the title, if given) of one track of `owner`; `None` if there is
-/// no such track.
+/// Result of updating a track.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateOutcome {
+    /// Updated; the summary after it.
+    Updated(TrackSummary),
+    /// No track with this id for this owner.
+    NotFound,
+    /// The owner deleted this track ([`delete_track`]).
+    TrackDeleted,
+}
+
+/// Sets the completed flag (and the title, if given) of one track of `owner`.
 pub async fn update_track(
     pool: &PgPool,
     owner: Uuid,
     id: Uuid,
     completed: bool,
     title: Option<&str>,
-) -> Result<Option<TrackSummary>, sqlx::Error> {
+) -> Result<UpdateOutcome, sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    // A purged owner has no tracks left: not found, as before the purge check existed
+    if lock_owner_for_saving(&mut transaction, owner).await? {
+        return Ok(UpdateOutcome::NotFound);
+    }
+    if deleted_track_owner(&mut transaction, id).await? == Some(owner) {
+        return Ok(UpdateOutcome::TrackDeleted);
+    }
     let updated = sqlx::query(
         "UPDATE tracks SET completed = $3, title = COALESCE($4, title) \
          WHERE id = $1 AND owner_id = $2",
@@ -252,13 +349,17 @@ pub async fn update_track(
     .bind(owner)
     .bind(completed)
     .bind(title)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?
     .rows_affected();
     if updated == 0 {
-        return Ok(None);
+        return Ok(UpdateOutcome::NotFound);
     }
-    get_summary(pool, owner, id).await
+    let summary = get_summary(&mut *transaction, owner, id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    transaction.commit().await?;
+    Ok(UpdateOutcome::Updated(summary))
 }
 
 /// Stores points of track `id`, ignoring those whose time is already stored.

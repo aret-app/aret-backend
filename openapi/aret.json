@@ -997,6 +997,16 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "The user deleted this track (DELETE): it stays deleted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1095,6 +1105,16 @@
                 }
               }
             }
+          },
+          "410": {
+            "description": "The user deleted this track (DELETE): it stays deleted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1133,6 +1153,55 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Missing or invalid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such track for this user",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "tracks"
+        ],
+        "summary": "`DELETE /v1/tracks/{id}`: deletes one of the user's tracks with its points and breaks.\nIdempotent: 204 again for a track this user already deleted. Unknown ids and other users'\ntracks get the same 404, so nobody can probe ids. Later writes to the id answer 410.",
+        "operationId": "delete_track",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Track id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted (now, or already by an earlier call)"
           },
           "401": {
             "description": "Missing or invalid token",
@@ -1222,6 +1291,16 @@
           },
           "404": {
             "description": "No such track for this user",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The user deleted this track (DELETE): it stays deleted",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1368,6 +1447,16 @@
           },
           "409": {
             "description": "The track is completed; set completed to false to resume it",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The user deleted this track (DELETE): it stays deleted",
             "content": {
               "application/problem+json": {
                 "schema": {
