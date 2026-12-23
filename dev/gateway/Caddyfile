@@ -1,5 +1,5 @@
-# Local gateway: every API on ONE address, http://127.0.0.1:8080, like the production gateway.
-# The client is aret-app; its web dev server (http://127.0.0.1:5600) is the one other
+# Local gateway: every API on ONE address, http://127.0.0.1:8080, like the production gateway
+# (spec §6.2). The client is aret-app; its web dev server (http://127.0.0.1:5600) is the one other
 # origin allowed to call with cookies.
 #
 #   /health          → the gateway itself answers
