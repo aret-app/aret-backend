@@ -1,7 +1,8 @@
 //! Public search API (no login: OpenStreetMap reference data, ODbL). Every answer carries the
 //! credit, the licence and the date of the data.
 //!
-//! - `GET /v1/places?q=&limit=`: places by name, typo- and accent-tolerant, peaks favoured
+//! - `GET /v1/places?q=&limit=`: places by name, typo- and accent-tolerant, peaks favoured;
+//!   `&near=<lon>,<lat>`: among comparable names, the nearest first
 //! - `GET /v1/routes?near=<place id>` or `?lat=&lon=` (`&radius_m=`): routes that reach the point
 //!   (within 200 m) first, then routes nearby
 //! - `GET /v1/routes/{osm_id}`: one route with geometry and elevation profile
@@ -111,16 +112,32 @@ pub struct PlaceQuery {
     pub q: String,
     /// Results, 1–50 (default 10).
     pub limit: Option<i64>,
+    /// `longitude,latitude` in Italy, e.g. the map's centre: among comparable names, places nearer
+    /// to it first.
+    pub near: Option<String>,
+}
+
+/// `near=<lon>,<lat>` as `[lon, lat]`, or `None` unless both are numbers inside Italy's box.
+fn near_position(near: &str) -> Option<[f64; 2]> {
+    let (lon, lat) = near.split_once(',')?;
+    let lon: f64 = lon.trim().parse().ok()?;
+    let lat: f64 = lat.trim().parse().ok()?;
+    // NaN and infinities are outside the ranges too
+    (crate::plan::SERVED_LON.contains(&lon) && crate::plan::SERVED_LAT.contains(&lat))
+        .then_some([lon, lat])
 }
 
 /// `GET /v1/places?q=`.
 #[utoipa::path(get, path = "/v1/places", tag = "places", params(PlaceQuery),
     description = "Places by name: typo-, case- and accent-tolerant; exact and prefix matches first; \
         peaks, passes and huts before villages; a comune, province, province code or region among \
-        the words (\"Monte Croce LU\") ranks the places there higher. No water points.",
+        the words (\"Monte Croce LU\") ranks the places there higher. With `near=<lon>,<lat>`, \
+        among comparable names the nearer places first: the score gains 0.15 / (1 + d / 10 km), \
+        d the distance from `near`: at most 0.15, less than an exact name's 1.0 or a typed \
+        area's 0.2, so an exact name far away still beats a poorer one nearby. No water points.",
     responses(
         (status = 200, description = "Best matches first", body = PlacesAnswer),
-        (status = 400, description = "q must be 2 to 100 characters", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 400, description = "q must be 2 to 100 characters; near must be longitude,latitude in Italy", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "The catalogue is still loading", body = ProblemDetails, content_type = "application/problem+json"),
     ))]
 pub async fn search_places(
@@ -131,13 +148,25 @@ pub async fn search_places(
     if !(2..=100).contains(&text.chars().count()) {
         return Err(ApiError::bad_request("q must be 2 to 100 characters"));
     }
+    let near: Option<[f64; 2]> = query
+        .near
+        .as_deref()
+        .map(|near| {
+            near_position(near).ok_or_else(|| {
+                ApiError::bad_request("near must be longitude,latitude in Italy, e.g. 10.3,44.0")
+            })
+        })
+        .transpose()?;
     let limit = query.limit.unwrap_or(10).clamp(1, 50);
     let data = data_info(&pool).await?;
 
     // Similarity of the whole name, or of the words typed within the name; exact and prefix
     // matches first; among similar matches, peaks, passes and huts before villages, and places
     // whose comune, province, province code or region is a word of the query ("Monte Croce LU",
-    // "monte croce toscana") before the others
+    // "monte croce toscana") before the others; with `near`, a bonus of 0.15 / (1 + d / 10 km)
+    // (0.15 at the point, 0.075 at 10 km, 0.014 at 100 km) puts the nearest of equal names first;
+    // it stays below an exact name's +1.0 and a typed area's +0.2, so those still win. Distances
+    // are computed only for the rows the trigram index matched, as the rest of the score
     let rows: Vec<PlaceRow> = sqlx::query_as(
         "WITH q AS (SELECT search_text($1) AS t) \
          SELECT id, kind, type, name, ele, ST_X(geom), ST_Y(geom), \
@@ -151,7 +180,9 @@ pub async fn search_places(
             + CASE WHEN ' ' || q.t || ' ' LIKE ANY (ARRAY[ \
                    '% ' || search_text(comune) || ' %', '% ' || search_text(province) || ' %', \
                    '% ' || lower(province_code) || ' %', '% ' || search_text(region) || ' %']) \
-                   THEN 0.2 ELSE 0 END AS score, \
+                   THEN 0.2 ELSE 0 END \
+            + COALESCE(0.15 / (1 + ST_DistanceSphere(geom, \
+                   ST_SetSRID(ST_MakePoint($3::float8, $4::float8), 4326)) / 10000), 0) AS score, \
             comune, province, province_code, region \
          FROM places, q \
          WHERE searchable AND (search_text(name) % q.t OR q.t <% search_text(name) \
@@ -161,6 +192,8 @@ pub async fn search_places(
     )
     .bind(text)
     .bind(limit)
+    .bind(near.map(|[lon, _]| lon))
+    .bind(near.map(|[_, lat]| lat))
     .fetch_all(&pool)
     .await
     .map_err(database_error)?;

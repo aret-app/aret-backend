@@ -174,6 +174,138 @@ async fn a_comune_province_or_region_in_the_query_ranks_the_places_there_first()
     db.drop_database().await;
 }
 
+/// Adds five peaks named "Monte Croce" (as in Tuscany, approximate positions) and a "Monte
+/// Crocetta" next to Stazzema's.
+async fn add_five_monte_croce(pool: &PgPool) {
+    sqlx::query(
+        "INSERT INTO places (id, kind, type, name, searchable, ele, geom, comune, \
+            province_code, region) \
+         SELECT id, 'peak', 'peak', name, true, ele, ST_SetSRID(ST_MakePoint(lon, lat), 4326), \
+            comune, code, 'Toscana' \
+         FROM (VALUES \
+            ('node/1', 'Monte Croce', 1314.0, 10.300, 44.000, 'Stazzema', 'LU'), \
+            ('node/2', 'Monte Croce', 1527.0, 10.260, 44.110, 'Vagli Sotto', 'LU'), \
+            ('node/3', 'Monte Croce', NULL, 10.180, 44.200, 'Casola in Lunigiana', 'MS'), \
+            ('node/4', 'Monte Croce', NULL, 10.100, 44.080, 'Carrara', 'MS'), \
+            ('node/5', 'Monte Croce', NULL, 12.140, 43.570, 'Sansepolcro', 'AR'), \
+            ('node/6', 'Monte Crocetta', NULL, 10.301, 44.001, 'Stazzema', 'LU')) \
+            AS v (id, name, ele, lon, lat, comune, code)",
+    )
+    .execute(pool)
+    .await
+    .expect("insert");
+}
+
+/// The comuni of the answer's places, in order.
+fn comuni(places: &Value) -> Vec<String> {
+    places["places"]
+        .as_array()
+        .expect("places")
+        .iter()
+        .map(|p| p["area"]["comune"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn near_puts_the_nearest_of_same_named_places_first() {
+    let Some(db) = loaded_db().await else { return };
+    add_five_monte_croce(&db.pool).await;
+
+    // Near Stazzema's: then by distance from it
+    let (status, stazzema) = get_json(
+        &db.pool,
+        "/v1/places?q=Monte%20Croce&limit=20&near=10.3,44.0",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        comuni(&stazzema)[..5],
+        [
+            "Stazzema",
+            "Vagli Sotto",
+            "Carrara",
+            "Casola in Lunigiana",
+            "Sansepolcro"
+        ]
+    );
+
+    // Near Sansepolcro's: it comes first instead
+    let (_, sansepolcro) = get_json(
+        &db.pool,
+        "/v1/places?q=Monte%20Croce&limit=20&near=12.14,43.57",
+    )
+    .await;
+    assert_eq!(comuni(&sansepolcro)[0], "Sansepolcro");
+
+    // An exact name far away beats a poorer one at the point itself
+    let (_, crocetta) = get_json(
+        &db.pool,
+        "/v1/places?q=Monte%20Croce&limit=20&near=10.301,44.001",
+    )
+    .await;
+    let found = names(&crocetta);
+    assert_eq!(found[..5], ["Monte Croce"; 5], "{found:?}");
+    assert!(found.contains(&"Monte Crocetta".to_owned()), "{found:?}");
+
+    // A typed area still beats proximity
+    let (_, typed) = get_json(
+        &db.pool,
+        "/v1/places?q=Monte%20Croce%20AR&limit=20&near=10.3,44.0",
+    )
+    .await;
+    assert_eq!(comuni(&typed)[0], "Sansepolcro");
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn without_near_the_score_is_the_name_match_only() {
+    let Some(db) = loaded_db().await else { return };
+    add_five_monte_croce(&db.pool).await;
+    let (_, plain) = get_json(&db.pool, "/v1/places?q=Monte%20Croce&limit=20").await;
+    // Exact name (1.0 + 1.0) and peak (0.1), as before near existed: no distance term
+    let scores: Vec<f64> = plain["places"]
+        .as_array()
+        .expect("places")
+        .iter()
+        .take(5)
+        .map(|p| p["score"].as_f64().unwrap_or_default())
+        .collect();
+    assert_eq!(scores, [2.1; 5]);
+    let (_, near) = get_json(
+        &db.pool,
+        "/v1/places?q=Monte%20Croce&limit=20&near=10.3,44.0",
+    )
+    .await;
+    assert!(near["places"][0]["score"].as_f64().unwrap_or_default() > 2.1);
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_bad_near_is_a_bad_request() {
+    let Some(db) = loaded_db().await else { return };
+    for near in [
+        "",
+        "10.3",
+        "10.3,",
+        "abc,44",
+        "NaN,44",
+        "10.3,inf",
+        "200,44",
+        "10.3,-44",
+        "-74,40.7",
+        "10.3,44,1",
+    ] {
+        let (status, body) =
+            get_json(&db.pool, &format!("/v1/places?q=Monte%20Croce&near={near}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{near}");
+        assert!(
+            body["detail"].as_str().unwrap_or_default().contains("near"),
+            "{body}"
+        );
+    }
+    db.drop_database().await;
+}
+
 #[tokio::test]
 async fn an_older_catalogue_without_areas_loads_with_none() {
     let Some(db) = TestDb::try_create(&aret_places::db::MIGRATOR).await else {

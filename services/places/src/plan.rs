@@ -47,9 +47,9 @@ pub const MAX_TRACE_POINTS: usize = 5_000;
 /// Longest trace in metres (Valhalla matches up to 200 km, `service_limits.trace.max_distance`).
 pub const MAX_TRACE_M: f64 = 150_000.0;
 /// Longitudes served: Italy with a margin (the routing graph and the elevation cover no more).
-const SERVED_LON: RangeInclusive<f64> = 6.0..=19.0;
+pub(crate) const SERVED_LON: RangeInclusive<f64> = 6.0..=19.0;
 /// Latitudes served (as [`SERVED_LON`]).
-const SERVED_LAT: RangeInclusive<f64> = 35.0..=47.5;
+pub(crate) const SERVED_LAT: RangeInclusive<f64> = 35.0..=47.5;
 /// Hardest SAC grade there is: asking Valhalla for it means no limit.
 const NO_LIMIT_SAC: u8 = 6;
 /// A point must be this close to a path or road.
