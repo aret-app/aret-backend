@@ -1487,8 +1487,8 @@
         "tags": [
           "weather"
         ],
-        "summary": "`GET /v1/forecast?lat=&lon=`: hourly rain at the grid point nearest to a place.",
-        "description": "Hourly rain for the next 24 hours at the forecast grid point on land (0.15°, about 15 km) nearest to the place. Values cover the hour before each time.",
+        "summary": "`GET /v1/forecast?lat=&lon=`: the hourly forecast of the cell holding a place.",
+        "description": "Hourly forecast (rain, storms, temperature, wind, freezing level, cloud, visibility, snow) from the current hour to the end of the forecast (about 5 to 6 days, `until`), for the forecast cell holding the place: cells are about 7 km across, so the place is at most 5 km from the cell's centre, where Open-Meteo is asked. Values cover the hour before each time. `status` says whether there is data: `unavailable` (with an empty list) is never \"no rain\".",
         "operationId": "forecast",
         "parameters": [
           {
@@ -1514,7 +1514,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The forecast",
+            "description": "The forecast, or why there is none",
             "content": {
               "application/json": {
                 "schema": {
@@ -1524,7 +1524,7 @@
             }
           },
           "404": {
-            "description": "Outside the covered region",
+            "description": "Outside the area with weather data (the region, on Italian land or coasts)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1532,13 +1532,25 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "No forecast fetched yet",
+          }
+        }
+      }
+    },
+    "/api/weather/v1/forecast/usage": {
+      "get": {
+        "tags": [
+          "weather"
+        ],
+        "summary": "`GET /v1/forecast/usage`: Open-Meteo calls spent against our limits, and the cells kept.",
+        "description": "Open-Meteo calls spent in the last day, hour and minute against our caps (9,000, 4,500 and 500 by default, under the free plan's 10,000, 5,000 and 600), the pause after a 429, and the forecast cells kept and hot. For monitoring.",
+        "operationId": "forecast_usage",
+        "responses": {
+          "200": {
+            "description": "Counters",
             "content": {
-              "application/problem+json": {
+              "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem"
+                  "$ref": "#/components/schemas/CacheUsage"
                 }
               }
             }
@@ -1657,7 +1669,7 @@
           "weather"
         ],
         "summary": "`POST /v1/route`: when the hiker reaches each point of a route, and the forecast there then.",
-        "description": "Arrival times every 500 m along the route (DIN 33466 times scaled by the hiker's pace) with the forecast for each hour of arrival, and the Protezione Civile alerts on the zones it crosses or passes within 5 km of on the day of the hike. Absence of rain or of alerts in the answer never means it will stay dry or safe.",
+        "description": "Arrival times every 500 m along the route (DIN 33466 times scaled by the hiker's pace) with the forecast for each hour of arrival, from the forecast cell holding each sample (about 7 km across, at most 5 km from its centre), and the Protezione Civile alerts on the zones it crosses or passes within 5 km of on the day of the hike. Arrivals past the end of the forecast have no values. `status` says whether there is data. Absence of rain or of alerts in the answer never means it will stay dry or safe.",
         "operationId": "route_rain",
         "requestBody": {
           "content": {
@@ -1689,9 +1701,41 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/weather/v1/route/days": {
+      "post": {
+        "tags": [
+          "weather"
+        ],
+        "summary": "`POST /v1/route/days`: the route for every departure of today and the next four days.",
+        "description": "For today and the next four days (in Italy), every 30 minutes from 06:00 to 14:00 (today: those still ahead), the walk at the standard CAI pace (DIN 33466 times, as on the route card): where rain becomes likely or a storm is a risk, the peaks, and the conditions at the start, the high point and the end (temperature corrected to each place's elevation with 0.65 °C per 100 m, wind and gusts, cloud, visibility, freezing level against the place's elevation). One request: computed from cached forecast cells (about 7 km across, every place at most 5 km from its cell's centre). A cell covers valley and peak alike: only the temperature is corrected for height, so wind on ridges and conditions on summits can be much worse. Departures past the end of the forecast have no values (`status` `unavailable`, reason `beyond_horizon`). Numbers only: never present an answer as a promise of dry or safe weather.",
+        "operationId": "route_days",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteDaysRequest"
+              }
+            }
           },
-          "503": {
-            "description": "No forecast fetched yet",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Days and departures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteDaysAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad points, walking time or length",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1714,6 +1758,51 @@
           "orange",
           "red"
         ]
+      },
+      "CacheUsage": {
+        "type": "object",
+        "description": "The calls and the cache's size, for logs and `GET /v1/forecast/usage`.",
+        "required": [
+          "calls",
+          "cells",
+          "hot"
+        ],
+        "properties": {
+          "calls": {
+            "$ref": "#/components/schemas/Usage",
+            "description": "Open-Meteo calls spent and the limits."
+          },
+          "cells": {
+            "type": "integer",
+            "description": "Cells kept.",
+            "minimum": 0
+          },
+          "hot": {
+            "type": "integer",
+            "description": "Cells asked for in the last 48 hours.",
+            "minimum": 0
+          }
+        }
+      },
+      "CellCentre": {
+        "type": "object",
+        "description": "A forecast cell's centre: `GET /v1/forecast` there returns that cell.",
+        "required": [
+          "lon",
+          "lat"
+        ],
+        "properties": {
+          "lon": {
+            "type": "number",
+            "format": "double",
+            "description": "Longitude."
+          },
+          "lat": {
+            "type": "number",
+            "format": "double",
+            "description": "Latitude."
+          }
+        }
       },
       "Credit": {
         "type": "object",
@@ -1798,7 +1887,7 @@
           "lon",
           "lat",
           "hours",
-          "fetched_at",
+          "status",
           "stale",
           "data"
         ],
@@ -1806,28 +1895,62 @@
           "lon": {
             "type": "number",
             "format": "double",
-            "description": "Longitude of the forecast grid point used (0.15° grid, about 15 km, land points only)."
+            "description": "Longitude of the centre of the forecast cell used (about 7 km across; the place is at most\n5 km from it)."
           },
           "lat": {
             "type": "number",
             "format": "double",
-            "description": "Latitude of the forecast grid point used."
+            "description": "Latitude of the cell's centre."
           },
           "hours": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ForecastHour"
             },
-            "description": "From the current hour on."
+            "description": "From the current hour to the end of the forecast (about 5 to 6 days); empty when\n`status` is `unavailable`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ForecastStatus",
+            "description": "`ok`, `stale` or `unavailable` (then `hours` is empty: say so, never \"no rain\")."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnavailableReason",
+                "description": "Why it is `unavailable`."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "fetched_at": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time",
-            "description": "When weather-svc fetched the forecast (RFC 3339)."
+            "description": "When weather-svc fetched the forecast (RFC 3339); null when unavailable."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of the last hour forecast (RFC 3339): nothing is served past it."
+          },
+          "elevation_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Elevation the temperatures are for (the cell's centre), metres."
           },
           "stale": {
             "type": "boolean",
-            "description": "True when the forecast is older than two refresh intervals (12 hours by default)."
+            "description": "True when `status` is `stale`: older than 3 hours."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",
@@ -1837,7 +1960,7 @@
       },
       "ForecastHour": {
         "type": "object",
-        "description": "Rain expected in one hour at one place.",
+        "description": "The weather expected in one hour at one forecast cell. Every value may be null (missing):\nmissing never means zero.",
         "required": [
           "time",
           "storm"
@@ -1854,7 +1977,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Expected rain in that hour, mm."
+            "description": "Expected rain, showers and snow (water) in that hour, mm."
           },
           "probability_pct": {
             "type": [
@@ -1867,8 +1990,82 @@
           "storm": {
             "type": "boolean",
             "description": "A thunderstorm is forecast (WMO weather codes 95–99)."
+          },
+          "weather_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "WMO weather code.",
+            "minimum": 0
+          },
+          "temperature_c": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Air temperature at 2 m at the cell's `elevation_m`, °C (not corrected to any place)."
+          },
+          "wind_kmh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Wind at 10 m, km/h."
+          },
+          "gusts_kmh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Gusts at 10 m, km/h."
+          },
+          "freezing_level_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Altitude of the 0 °C level, metres above sea level."
+          },
+          "cloud_cover_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Cloud cover, percent."
+          },
+          "visibility_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Visibility, metres."
+          },
+          "snowfall_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Snowfall in that hour, cm."
           }
         }
+      },
+      "ForecastStatus": {
+        "type": "string",
+        "description": "Whether an answer has forecast data. Never read `unavailable` or `stale` as \"no rain\".",
+        "enum": [
+          "ok",
+          "stale",
+          "unavailable"
+        ]
       },
       "GradedStretch": {
         "type": "object",
@@ -2182,6 +2379,15 @@
             "description": "Match quality (higher is better)."
           }
         }
+      },
+      "PlaceKind": {
+        "type": "string",
+        "description": "One of the places whose conditions are given.",
+        "enum": [
+          "start",
+          "high_point",
+          "end"
+        ]
       },
       "PlacePassed": {
         "type": "object",
@@ -2742,6 +2948,242 @@
           }
         }
       },
+      "RouteDay": {
+        "type": "object",
+        "description": "One day of `POST /v1/route/days`.",
+        "required": [
+          "date",
+          "departures",
+          "alerts",
+          "alerts_checked"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "description": "The day, in Italy (`YYYY-MM-DD`)."
+          },
+          "departures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteDeparture"
+            },
+            "description": "Every 30 minutes from 06:00 to 14:00 Italian time (today: only those still ahead)."
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteAlert"
+            },
+            "description": "Protezione Civile alerts (yellow or higher) on the zones the route crosses or passes\nwithin 5 km of, that day. An empty list never means safe weather."
+          },
+          "alerts_checked": {
+            "type": "boolean",
+            "description": "Whether a bulletin covers that day (today and tomorrow at most). False: alerts unknown."
+          }
+        }
+      },
+      "RouteDaysAnswer": {
+        "type": "object",
+        "description": "`POST /v1/route/days`: the route for each departure of today and the next four days.",
+        "required": [
+          "days",
+          "duration_min",
+          "status",
+          "stale",
+          "cells",
+          "data",
+          "alerts_data"
+        ],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RouteDay"
+            },
+            "description": "Today and the next four days, in Italy."
+          },
+          "duration_min": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Walking time at the standard CAI pace, minutes.",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/ForecastStatus",
+            "description": "`ok`, `stale` (some cell older than 3 hours) or `unavailable` (no departure has data)."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnavailableReason",
+                "description": "Why it is `unavailable`, or why some cells have no forecast."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "fetched_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When weather-svc fetched the oldest forecast used (RFC 3339)."
+          },
+          "forecast_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of the forecast for the route (RFC 3339): departures later have no values."
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "True when a forecast used is older than 3 hours."
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellCentre"
+            },
+            "description": "The forecast cells the route crosses."
+          },
+          "data": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Forecast credit."
+          },
+          "alerts_data": {
+            "$ref": "#/components/schemas/Credit",
+            "description": "Alerts credit."
+          }
+        }
+      },
+      "RouteDaysRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/route/days`.",
+        "required": [
+          "points"
+        ],
+        "properties": {
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "format": "double"
+              }
+            },
+            "description": "The route as `[lon, lat]` or `[lon, lat, ele]` points in walking order (e.g. a tour's\nprofile samples). With elevations, walking times follow DIN 33466 and temperatures are\ncorrected to each place's elevation."
+          },
+          "walking_min": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The route's DIN 33466 walking time in minutes (its card's `duration_min`).",
+            "minimum": 0
+          },
+          "length_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The route's length in metres (its card's `length_m`)."
+          }
+        }
+      },
+      "RouteDeparture": {
+        "type": "object",
+        "description": "One departure time on one day.",
+        "required": [
+          "start",
+          "end",
+          "status",
+          "covered",
+          "places"
+        ],
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Setting off (RFC 3339)."
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Arriving at the end at the CAI pace (RFC 3339)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ForecastStatus",
+            "description": "`ok` or `stale` when samples have values, `unavailable` when none has."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnavailableReason",
+                "description": "Why it is `unavailable`, or why `covered` is false."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "covered": {
+            "type": "boolean",
+            "description": "Every sample of the walk has a forecast: only then compare it with others."
+          },
+          "rain_likely_from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteMoment",
+                "description": "First point where rain is likely (a chance of 50 % or more), if any. Absent does **not**\nmean dry."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "storm_risk_from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RouteMoment",
+                "description": "First point where a thunderstorm is forecast, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_probability_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Highest chance of rain over the samples that have one, percent."
+          },
+          "max_precipitation_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Most rain in an hour over the samples that have it, mm."
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoutePlace"
+            },
+            "description": "Conditions at the start, the high point and the end."
+          }
+        }
+      },
       "RouteDetail": {
         "allOf": [
           {
@@ -2900,6 +3342,133 @@
           }
         }
       },
+      "RoutePlace": {
+        "type": "object",
+        "description": "The forecast at one place of the route when the hiker gets there. Values are the cell's\n(about 7 km, at most 5 km away), except the temperature, corrected to the place's elevation.",
+        "required": [
+          "place",
+          "distance_m",
+          "arrival",
+          "storm"
+        ],
+        "properties": {
+          "place": {
+            "$ref": "#/components/schemas/PlaceKind",
+            "description": "Which place."
+          },
+          "distance_m": {
+            "type": "number",
+            "format": "double",
+            "description": "Distance from the start, metres."
+          },
+          "elevation_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The place's elevation, metres."
+          },
+          "arrival": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Expected arrival (RFC 3339)."
+          },
+          "precipitation_mm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Expected rain, showers and snow (water) in the hour of arrival, mm."
+          },
+          "probability_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Chance of more than 0.1 mm in that hour, percent."
+          },
+          "storm": {
+            "type": "boolean",
+            "description": "A thunderstorm is forecast for that hour."
+          },
+          "weather_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "WMO weather code.",
+            "minimum": 0
+          },
+          "temperature_c": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Air temperature, °C, moved from the cell's elevation to the place's with the standard\nlapse rate (0.65 °C per 100 m): an estimate, not a forecast for the summit."
+          },
+          "wind_kmh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Wind at 10 m in the cell, km/h (ridges can be much windier)."
+          },
+          "gusts_kmh": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Gusts at 10 m in the cell, km/h."
+          },
+          "cloud_cover_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Cloud cover in the cell, percent."
+          },
+          "visibility_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Visibility in the cell, metres."
+          },
+          "freezing_level_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Altitude of the 0 °C level, metres: compare with `elevation_m`."
+          },
+          "snowfall_cm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Snowfall in that hour, cm."
+          },
+          "forecast_elevation_m": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Elevation of the cell's forecast, metres: the temperature was corrected from it."
+          }
+        }
+      },
       "RouteRainAnswer": {
         "type": "object",
         "description": "`POST /v1/route`.",
@@ -2907,8 +3476,9 @@
           "samples",
           "duration_min",
           "beyond_forecast",
-          "fetched_at",
+          "status",
           "stale",
+          "cells",
           "data",
           "alerts",
           "alerts_checked",
@@ -2954,14 +3524,47 @@
             "type": "boolean",
             "description": "Arrivals past the end of the forecast have no values."
           },
+          "status": {
+            "$ref": "#/components/schemas/ForecastStatus",
+            "description": "`ok` or `stale` when samples have values (some may still be missing: `beyond_forecast`),\n`unavailable` when none has: say so, never \"no rain\"."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnavailableReason",
+                "description": "Why it is `unavailable`, or why some samples have no values."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fetched_at": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time",
-            "description": "When weather-svc fetched the forecast (RFC 3339)."
+            "description": "When weather-svc fetched the oldest forecast used (RFC 3339); null when none."
+          },
+          "forecast_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of the forecast for the route (the earliest of its cells', RFC 3339)."
           },
           "stale": {
             "type": "boolean",
-            "description": "True when the forecast is older than two refresh intervals (12 hours by default)."
+            "description": "True when a forecast used is older than 3 hours (`status` is `stale`)."
+          },
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellCentre"
+            },
+            "description": "The forecast cells the route crosses: `GET /v1/forecast` at each gives the hours for\nworking the answer out again on the phone, for the nearest cell to each point."
           },
           "data": {
             "$ref": "#/components/schemas/Credit",
@@ -3911,6 +4514,93 @@
               "null"
             ],
             "description": "New title; unchanged when absent."
+          }
+        }
+      },
+      "UnavailableReason": {
+        "type": "string",
+        "description": "Why there is no forecast.",
+        "enum": [
+          "budget",
+          "provider",
+          "beyond_horizon"
+        ]
+      },
+      "Usage": {
+        "type": "object",
+        "description": "Calls spent and the limits, for logs and `GET /v1/forecast/usage`.",
+        "required": [
+          "day",
+          "day_limit",
+          "refresh_limit",
+          "hour",
+          "hour_limit",
+          "minute",
+          "minute_limit",
+          "users",
+          "user_limit"
+        ],
+        "properties": {
+          "day": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calls in the last 24 hours.",
+            "minimum": 0
+          },
+          "day_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The 24-hour cap.",
+            "minimum": 0
+          },
+          "refresh_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The part of the 24-hour cap the background refresh may use.",
+            "minimum": 0
+          },
+          "hour": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calls in the last hour.",
+            "minimum": 0
+          },
+          "hour_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The hourly cap.",
+            "minimum": 0
+          },
+          "minute": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Calls in the last minute.",
+            "minimum": 0
+          },
+          "minute_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The per-minute cap.",
+            "minimum": 0
+          },
+          "paused_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Open-Meteo asked us to wait until then (unix seconds)."
+          },
+          "users": {
+            "type": "integer",
+            "description": "Users who made us fetch cells in the last 24 hours.",
+            "minimum": 0
+          },
+          "user_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "New cells one user may make us fetch in any 24 hours.",
+            "minimum": 0
           }
         }
       }

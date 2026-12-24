@@ -266,17 +266,19 @@ services:
     environment:
       RUST_LOG: info
       # Defaults: the maps' pilot region, Radar-DPC's public WMTS, Open-Meteo's public API.
-      # Fetched on a schedule for the whole region, never per request.
+      # Forecasts are fetched for the 7 km cells hikers' routes cross, kept 3 hours, refreshed while hot.
       # WEATHER_REGION in .env sets the area as west,south,east,north (unset: the pilot region, in
       # services/weather/src/region.rs); all of Italy is 6.6,35.4,18.6,47.1
       WEATHER_REGION: ${WEATHER_REGION:-}
       # RADAR_WMTS: https://radar-geowebcache.protezionecivile.it/service/wmts
       # OPEN_METEO_URL: https://api.open-meteo.com
-      # Forecast, radar frames and the Open-Meteo call record survive restarts (no refetching)
+      # Forecast cells, radar frames and the Open-Meteo call record survive restarts (no refetching)
       WEATHER_DATA_DIR: /data
-      # Hard cap on Open-Meteo calls over any 24 hours, checked before every call (.env): 8,000 fits
-      # all of Italy (7,240 a day at the 6 h refresh) and stays under the free 10,000
-      WEATHER_FORECAST_DAILY_CALLS: ${WEATHER_FORECAST_DAILY_CALLS:-8000}
+      # Hard cap on Open-Meteo calls over any 24 hours, checked before every call (.env); at most the
+      # free 10,000. The hour (4,500) and the minute (500) are capped too, in the code.
+      WEATHER_FORECAST_DAILY_CALLS: ${WEATHER_FORECAST_DAILY_CALLS:-9000}
+      # Most new forecast cells one user's requests may fetch in any 24 hours (cached cells are free)
+      WEATHER_USER_DAILY_CELLS: ${WEATHER_USER_DAILY_CELLS:-300}
       # Made-up rain for testing on a dry day: `WEATHER_DEMO=1 docker compose up -d weather`.
       # Fetches and saves nothing; every credit says DEMO. Back to real data: `docker compose up -d weather`
       WEATHER_DEMO: ${WEATHER_DEMO:-}

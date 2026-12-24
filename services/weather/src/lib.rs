@@ -1,19 +1,19 @@
-//! weather-svc: rain radar and rain along a route for the region (aret-backend#26,
-//! aret-backend#27).
+//! weather-svc: rain radar, and the forecast along a route for today and the next four days
+//! (aret-backend#26, #27, #108).
 //!
-//! Data is fetched on a schedule for the whole region and served from memory: no hiker's request
-//! ever reaches a third party.
 //! - [`radar`]: Radar-DPC tiles every 5 minutes, the last 2 hours kept.
-//! - [`forecast`]: an Open-Meteo grid every 3 hours.
+//! - [`forecast`] and [`cache`]: Open-Meteo forecasts for 7 km cells, fetched for the cells
+//!   hikers' routes cross (only the cell's centre reaches Open-Meteo, never a hiker's position),
+//!   kept 3 hours and refreshed while hot, under hard caps on the calls ([`budget`]).
 //! - [`route`]: arrival times along a route and the forecast at each.
 //!
-//! The number of calls to the sources never depends on the number of hikers. With
-//! `WEATHER_DATA_DIR` set, the data and the forecast call record are also kept on disk
+//! With `WEATHER_DATA_DIR` set, the data and the forecast call record are also kept on disk
 //! ([`store`]), so a restart reuses them instead of fetching again.
 
 pub mod alerts;
 pub mod api;
 pub mod budget;
+pub mod cache;
 pub mod demo;
 pub mod forecast;
 pub mod palette;
@@ -29,7 +29,9 @@ use std::time::Duration;
 use aret_auth::{AuthenticatedUser, JwtVerifier};
 use aret_common::openapi::BearerAuth;
 use axum::Router;
-use axum::middleware;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
 /// Shared state of the weather API.
@@ -39,8 +41,8 @@ pub struct AppState {
     pub region: region::Region,
     /// Radar frames.
     pub radar: Arc<radar::RadarCache>,
-    /// The forecast grid.
-    pub forecast: Arc<forecast::ForecastCache>,
+    /// The forecast cells.
+    pub forecast: Arc<cache::ForecastCache>,
     /// Made-up weather ([`demo`]): every answer's credit says so.
     pub demo: bool,
     /// Protezione Civile's alert bulletins of the coming days.
@@ -48,22 +50,22 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Empty caches over `region`, for a forecast fetched every `refresh`.
-    pub fn new(region: region::Region, refresh: Duration) -> Self {
+    /// Empty radar and alerts over `region`, with the `forecast` cells.
+    pub fn new(region: region::Region, forecast: Arc<cache::ForecastCache>) -> Self {
         Self {
             region,
             radar: Arc::default(),
-            forecast: Arc::new(forecast::ForecastCache::new(refresh)),
+            forecast,
             demo: false,
             alerts: Arc::default(),
         }
     }
 
-    /// The same, serving made-up weather ([`demo`]).
+    /// Made-up weather over `region` ([`demo`]).
     pub fn demo(region: region::Region) -> Self {
         Self {
             demo: true,
-            ..Self::new(region, forecast::DEFAULT_REFRESH)
+            ..Self::new(region, Arc::new(cache::ForecastCache::demo(region)))
         }
     }
 }
@@ -82,11 +84,20 @@ pub fn http_client() -> Result<reqwest::Client, reqwest::Error> {
 #[openapi(
     info(
         title = "aret-weather",
-        description = "Rain radar and rain forecast along a route for the region, fetched on a \
-        schedule and served from Aret's own copy. Every call needs a login. Numbers \
-        only: never present an answer as a promise of dry weather."
+        description = "Rain radar, and the forecast along a route for today and the next four \
+        days, served from Aret's own copy: forecast cells about 7 km across (every place at most \
+        5 km from its cell's centre), fetched from Open-Meteo when a route needs them and kept for \
+        3 hours. Every call needs a login. Numbers only: never present an answer as a promise of \
+        dry or safe weather; `status` `unavailable` or `stale` is never \"no rain\"."
     ),
-    paths(api::radar, api::radar_tile, api::forecast, api::route_rain),
+    paths(
+        api::radar,
+        api::radar_tile,
+        api::forecast,
+        api::forecast_usage,
+        api::route_rain,
+        api::route_days
+    ),
     components(schemas(aret_common::error::ProblemDetails)),
     modifiers(&BearerAuth),
     security(("bearer" = []))
@@ -100,8 +111,23 @@ pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
         .route("/v1/radar", get(api::radar))
         .route("/v1/radar/{frame}/{z}/{x}/{y}", get(api::radar_tile))
         .route("/v1/forecast", get(api::forecast))
+        .route("/v1/forecast/usage", get(api::forecast_usage))
         .route("/v1/route", post(api::route_rain))
+        .route("/v1/route/days", post(api::route_days))
         // Every route above needs a logged-in user: a valid session JWT, checked with Kratos's keys
-        .route_layer(middleware::from_extractor_with_state::<AuthenticatedUser, _>(verifier))
+        .route_layer(middleware::from_fn_with_state(verifier, login))
         .with_state(state)
+}
+
+/// Refuses requests without a valid session JWT (401); hands the user to the handlers, which
+/// count the forecast cells each user makes us fetch ([`budget`]).
+async fn login(State(verifier): State<Arc<JwtVerifier>>, request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    match AuthenticatedUser::from_request_parts(&mut parts, &verifier).await {
+        Ok(user) => {
+            parts.extensions.insert(user);
+            next.run(Request::from_parts(parts, body)).await
+        }
+        Err(refused) => refused.into_response(),
+    }
 }
