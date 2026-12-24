@@ -1,10 +1,11 @@
 //! What weather-svc keeps on disk (`WEATHER_DATA_DIR`), so a restart doesn't fetch again what it
-//! already has: the forecast grid, the radar frames of the last two hours and the Open-Meteo call
+//! already has: the forecast cells, the radar frames of the last two hours and the Open-Meteo call
 //! record ([`crate::budget`]). Without a folder everything stays in memory (tests, `cargo run`).
 //!
 //! ```text
-//! forecast.json            the grid
-//! forecast-calls.json      [[unix seconds, calls], …] of the last 24 hours
+//! forecast-cells/<column>_<row>.json   one cell's forecast (crate::cache)
+//! forecast-asked.json      [[column, row, unix seconds], …]: when each cell was last asked for
+//! forecast-calls.json      {"spent": [[unix seconds, calls], …], "paused_until": …}
 //! radar-blue/<YYYYMMDDhhmm>/<z>-<x>-<y>.png   repainted in Aret's scale (crate::palette)
 //! ```
 //!
@@ -19,13 +20,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use time::OffsetDateTime;
 
-use crate::forecast::Grid;
+use crate::budget::Ledger;
+use crate::forecast::{Cell, CellForecast};
 use crate::radar::{self, Frame};
 use crate::region::TileId;
 
 /// Environment variable: the folder for the files.
 pub const DATA_DIR_ENV: &str = "WEATHER_DATA_DIR";
-const GRID_FILE: &str = "forecast.json";
+/// The whole-region grid of before the cells: deleted at start.
+const OLD_GRID_FILE: &str = "forecast.json";
+const CELLS_DIR: &str = "forecast-cells";
+const ASKED_FILE: &str = "forecast-asked.json";
 const CALLS_FILE: &str = "forecast-calls.json";
 /// Frames in Aret's blue scale. Frames saved before it (`radar/`, Radar-DPC's colours) are deleted
 /// at start, so an animation never mixes the two.
@@ -42,6 +47,10 @@ impl Store {
     /// Uses `dir`, creating it if needed.
     pub fn try_new(dir: &Path) -> std::io::Result<Self> {
         std::fs::create_dir_all(dir.join(RADAR_DIR))?;
+        std::fs::create_dir_all(dir.join(CELLS_DIR))?;
+        if dir.join(OLD_GRID_FILE).is_file() {
+            std::fs::remove_file(dir.join(OLD_GRID_FILE))?;
+        }
         let old = dir.join(OLD_RADAR_DIR);
         if old.is_dir() {
             std::fs::remove_dir_all(old)?;
@@ -73,24 +82,84 @@ impl Store {
         }
     }
 
-    /// Saves the forecast grid.
-    pub async fn save_grid(&self, grid: &Grid) -> std::io::Result<()> {
-        self.save_json(GRID_FILE, grid).await
+    fn cell_file(cell: Cell) -> String {
+        format!("{CELLS_DIR}/{}_{}.json", cell.column, cell.row)
     }
 
-    /// The saved forecast grid, if any.
-    pub async fn load_grid(&self) -> Option<Grid> {
-        self.load_json(GRID_FILE).await
+    /// Saves one cell's forecast.
+    pub async fn save_cell(&self, forecast: &CellForecast) -> std::io::Result<()> {
+        self.save_json(&Self::cell_file(forecast.cell), forecast)
+            .await
+    }
+
+    /// Deletes one cell's forecast.
+    pub async fn remove_cell(&self, cell: Cell) -> std::io::Result<()> {
+        match tokio::fs::remove_file(self.dir.join(Self::cell_file(cell))).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Every saved cell forecast that can be read.
+    pub async fn load_cells(&self) -> Vec<CellForecast> {
+        let mut cells = Vec::new();
+        let Ok(mut files) = tokio::fs::read_dir(self.dir.join(CELLS_DIR)).await else {
+            return cells;
+        };
+        while let Ok(Some(file)) = files.next_entry().await {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json")
+                && let Some(forecast) = self
+                    .load_json::<CellForecast>(&format!("{CELLS_DIR}/{name}"))
+                    .await
+            {
+                cells.push(forecast);
+            }
+        }
+        cells
+    }
+
+    /// Saves when each cell was last asked for: `(cell, unix seconds)`.
+    pub async fn save_asked(&self, asked: &[(Cell, i64)]) -> std::io::Result<()> {
+        let rows: Vec<(i64, i64, i64)> = asked
+            .iter()
+            .map(|&(cell, at)| (cell.column, cell.row, at))
+            .collect();
+        self.save_json(ASKED_FILE, &rows).await
+    }
+
+    /// When each cell was last asked for (empty if never saved).
+    pub async fn load_asked(&self) -> Vec<(Cell, i64)> {
+        let rows: Vec<(i64, i64, i64)> = self.load_json(ASKED_FILE).await.unwrap_or_default();
+        rows.into_iter()
+            .map(|(column, row, at)| (Cell { column, row }, at))
+            .collect()
     }
 
     /// Saves the Open-Meteo call record.
-    pub async fn save_calls(&self, spent: &[(i64, u32)]) -> std::io::Result<()> {
-        self.save_json(CALLS_FILE, &spent).await
+    pub async fn save_calls(&self, ledger: &Ledger) -> std::io::Result<()> {
+        self.save_json(CALLS_FILE, ledger).await
     }
 
-    /// The saved call record (empty if none).
-    pub async fn load_calls(&self) -> Vec<(i64, u32)> {
-        self.load_json(CALLS_FILE).await.unwrap_or_default()
+    /// The saved call record (empty if none). Reads the older format too (a bare list of calls),
+    /// so an upgrade never forgets what was spent.
+    pub async fn load_calls(&self) -> Ledger {
+        let Ok(bytes) = tokio::fs::read(self.dir.join(CALLS_FILE)).await else {
+            return Ledger::default();
+        };
+        if let Ok(ledger) = serde_json::from_slice::<Ledger>(&bytes) {
+            return ledger;
+        }
+        match serde_json::from_slice::<Vec<(i64, u32)>>(&bytes) {
+            Ok(spent) => Ledger {
+                spent,
+                ..Ledger::default()
+            },
+            Err(error) => {
+                tracing::warn!(%error, "unreadable forecast call record ignored");
+                Ledger::default()
+            }
+        }
     }
 
     /// Saves one radar frame's tiles: into `<id>.part`, renamed to `<id>` once complete, so a
@@ -198,52 +267,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keeps_the_grid_and_the_call_record() {
-        let dir = folder("grid");
+    async fn keeps_the_cells_and_the_call_record() {
+        let dir = folder("cells");
+        // The whole-region grid of before is deleted
+        std::fs::write(dir.join(OLD_GRID_FILE), b"{}").expect("old grid");
         let store = Store::try_new(&dir).expect("store");
-        assert_eq!(store.load_grid().await, None);
-        assert_eq!(store.load_calls().await, vec![]);
+        assert!(!dir.join(OLD_GRID_FILE).exists());
+        assert_eq!(store.load_cells().await, vec![]);
+        assert_eq!(store.load_calls().await, Ledger::default());
+        assert_eq!(store.load_asked().await, vec![]);
 
-        let grid = crate::forecast::tests::grid(vec![
-            vec![
-                Hour {
-                    precipitation_mm: Some(1.5),
-                    probability_pct: Some(70.0),
-                    weather_code: Some(95),
-                };
-                3
-            ];
-            6
+        let forecast = crate::forecast::tests::cell_forecast(vec![
+            Hour {
+                precipitation_mm: Some(1.5),
+                probability_pct: Some(70.0),
+                weather_code: Some(95),
+                temperature_c: Some(-2.5),
+                ..Hour::default()
+            };
+            3
         ]);
-        store.save_grid(&grid).await.expect("save");
-        assert_eq!(store.load_grid().await, Some(grid));
+        store.save_cell(&forecast).await.expect("save");
+        assert_eq!(store.load_cells().await, vec![forecast.clone()]);
+        let asked = vec![(forecast.cell, 1_798_000_000)];
+        store.save_asked(&asked).await.expect("save");
+        assert_eq!(store.load_asked().await, asked);
+        store.remove_cell(forecast.cell).await.expect("remove");
+        store
+            .remove_cell(forecast.cell)
+            .await
+            .expect("removing twice is fine");
+        assert_eq!(store.load_cells().await, vec![]);
 
-        // The pilot region's grid corner is computed in floating point: still recognised after a
-        // round trip through JSON
-        let region = crate::region::Region::default();
-        let (lon0, lat0, columns, rows) = Grid::points(&region);
-        let pilot = Grid {
-            lon0,
-            lat0,
-            columns,
-            rows,
-            times: vec![],
-            hours: vec![],
-            fetched_at: datetime!(2026-12-01 12:00 UTC),
+        let ledger = Ledger {
+            spent: vec![(100, 299)],
+            paused_until: Some(160),
+            users: [("0193a1b2".to_owned(), vec![(100, 3)])].into(),
         };
-        store.save_grid(&pilot).await.expect("save");
-        assert!(
-            store
-                .load_grid()
-                .await
-                .is_some_and(|grid| grid.covers(&region))
-        );
-        store.save_calls(&[(100, 299)]).await.expect("save");
-        assert_eq!(store.load_calls().await, vec![(100, 299)]);
+        store.save_calls(&ledger).await.expect("save");
+        assert_eq!(store.load_calls().await, ledger);
+        // The record of before (a bare list) is still read: nothing spent is forgotten
+        std::fs::write(dir.join(CALLS_FILE), b"[[100,299]]").expect("old record");
+        assert_eq!(store.load_calls().await.spent, vec![(100, 299)]);
 
         // A damaged file is ignored, not fatal
-        std::fs::write(dir.join(GRID_FILE), b"{not json").expect("write");
-        assert_eq!(store.load_grid().await, None);
+        std::fs::write(dir.join(CELLS_DIR).join("1_2.json"), b"{not json").expect("write");
+        assert_eq!(store.load_cells().await, vec![]);
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 

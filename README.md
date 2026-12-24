@@ -58,9 +58,13 @@ transaction; searches answer 503 until the first load. The trail network is buil
 saved in `PLACES_DATA_DIR` once per catalogue. Tiles answer 503 until their file exists.
 
 ## Weather
-Radar-DPC, Open-Meteo and the Protezione Civile bulletin are fetched on a schedule for `WEATHER_REGION`
-and served from memory and `WEATHER_DATA_DIR`. Run **one** copy per free Open-Meteo tier; developer stacks
-stay on the pilot region (the default). Made-up weather for testing, never in production:
+Radar-DPC and the Protezione Civile bulletin are fetched on a schedule for `WEATHER_REGION`. Open-Meteo
+forecasts are fetched for the 7 km cells (every place within 5 km of a cell's centre) that hikers' routes
+cross, kept 3 hours and refreshed in the background while asked for in the last 48 hours; all are served
+from memory and `WEATHER_DATA_DIR`. Open-Meteo calls are capped per day (`WEATHER_FORECAST_DAILY_CALLS`,
+at most 10,000), hour (4,500) and minute (500), counted on disk before sending; the background refresh
+uses at most 70 % of the day, and each user's requests may fetch at most `WEATHER_USER_DAILY_CELLS` new cells a day (300; cached cells are free). `GET /api/weather/v1/forecast/usage` shows the counters. Run **one** copy
+per free Open-Meteo tier. Made-up weather for testing, never in production:
 ```bash
 WEATHER_DEMO=1 docker compose up -d weather   # demo on
 docker compose up -d weather                  # back to real data
@@ -72,7 +76,7 @@ docker compose up -d weather                  # back to real data
 | `DATABASE_URL`, `NATS_URL` | Database for identity, tracks and places; NATS for identity and tracks. Compose sets them |
 | `ARET_MAPS_DIR` | places: the maps folder (Compose mounts `ARET_MAPS_FOLDER` there); `PLACES_DATA_DIR` keeps the trail network |
 | `ROUTING_URL` | places: Valhalla; unset or down → planning answers 503 |
-| `WEATHER_REGION`, `WEATHER_DATA_DIR`, `WEATHER_FORECAST_REFRESH_HOURS` (6), `WEATHER_FORECAST_DAILY_CALLS` (8000, hard 24-h cap), `WEATHER_DEMO`, `RADAR_API`, `OPEN_METEO_URL` | weather: area, storage, schedule, sources |
+| `WEATHER_REGION`, `WEATHER_DATA_DIR`, `WEATHER_FORECAST_DAILY_CALLS` (9000, hard 24-h cap, at most 10000), `WEATHER_USER_DAILY_CELLS` (300 new cells per user a day), `WEATHER_DEMO`, `RADAR_API`, `OPEN_METEO_URL` | weather: area, storage, Open-Meteo caps, sources |
 | `KRATOS_ADMIN_URL`, `ARET_KRATOS_WEBHOOK_SECRET` | identity: Kratos's admin API and the web hook secret |
 | `ARET_JWKS_PATH`, `ARET_JWT_ISSUER` | Every service: keys and issuer that verify session JWTs |
 | `ARET_PUBLIC_URL` | `.env`: the gateway's public address (Kratos's links, JWT issuer `<it>/kratos/`) |

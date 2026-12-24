@@ -1,65 +1,57 @@
-//! Rain forecast: Open-Meteo (CC BY 4.0, free for non-commercial use under 10,000 calls a day).
+//! Forecast: Open-Meteo (CC BY 4.0, free for non-commercial use under 10,000 calls a day), per
+//! cell of a fixed grid, fetched only for the cells hikers ask about and cached ([`crate::cache`]).
 //!
-//! weather-svc fetches hourly rain for a 0.15° grid (about 15 km) over the region every 6 hours,
-//! only at the points on Italian land ([`LAND_POINTS`]: one call each, 1,810 for all of Italy, 7,240
-//! calls a day) and answers every question from that copy, 24 hours ahead, so no hiker's position
-//! ever reaches Open-Meteo (design doc). The models behind it compute hourly values, so the
-//! answers are hourly too: finer steps would only be interpolation.
+//! **Cells:** rows of 0.063° latitude (7.0 km); each row's columns are 7.0 km wide at its edge
+//! nearer the equator (0.087° of longitude around 44° N), so **no place is more than 5 km from its
+//! cell's centre**, where the forecast is asked. Only the cells on Italian land and coasts are valid
+//! ([`LAND_POINTS`]: 6,832 for all of Italy).
 //!
-//! The number of calls never depends on the number of hikers, and three safeguards keep it down
-//! when things go wrong:
-//! - a hard cap over any 24 hours, counted before sending and kept on disk ([`crate::budget`]);
-//! - after a failure, waits that double from 10 minutes up to the refresh interval, and at least
-//!   as long as Open-Meteo's `Retry-After` when it answers 429;
-//! - the grid is kept on disk, so a restart reuses it instead of fetching again.
+//! **Request:** the 10 hourly [`VARIABLES`] for [`FORECAST_DAYS`] days from midnight in Italy, so
+//! one location is one weighted call (Open-Meteo counts more only beyond 10 variables or 14 days),
+//! and many cells go in one request. Open-Meteo's models (ICON-D2/EU, ECMWF IFS and others, blended
+//! by `best_match`) give every variable for every hour of the 6 days; the answers end where the
+//! data ends, never later. The values are hourly: finer steps would only be interpolation.
+//!
+//! **Elevation:** Open-Meteo corrects its temperatures to the 90 m elevation model at the cell's
+//! centre and returns that elevation; [`crate::route`] then corrects temperatures to each route
+//! point's own elevation with the standard lapse rate. A cell covers valley and peak alike, so the
+//! other values (rain, wind, cloud) are the cell's, not the point's.
 
-use std::sync::RwLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::budget::CallBudget;
-use crate::region::Region;
-use crate::store::Store;
-
 /// Environment variable: Open-Meteo's base URL, for tests or a self-hosted copy.
 pub const FORECAST_ENV: &str = "OPEN_METEO_URL";
 /// Open-Meteo's public API.
 pub const DEFAULT_FORECAST: &str = "https://api.open-meteo.com";
-/// Grid spacing in degrees: about 8 km east–west and 11 km north–south here.
-pub const GRID_STEP: f64 = 0.15;
-/// Environment variable: hours between fetches (1–24).
-pub const REFRESH_ENV: &str = "WEATHER_FORECAST_REFRESH_HOURS";
-/// How often the grid is fetched again by default: the models behind it run every 3 to 12 hours.
-pub const DEFAULT_REFRESH: Duration = Duration::from_secs(6 * 60 * 60);
-/// First wait after a failed fetch; it doubles with each failure in a row.
-const RETRY: Duration = Duration::from_secs(10 * 60);
-/// Grid points per request.
-const BATCH: usize = 100;
-/// At most this many locations a minute: Open-Meteo's free plan allows 600 calls a minute (and 5,000
-/// an hour, 10,000 a day). All of Italy (1,810 points) then takes 4 minutes; the pilot region, one.
-const PER_MINUTE: usize = 500;
-
-/// For batches of `sizes` locations, the minute (from the start) each may be sent in, so that no
-/// minute holds more than [`PER_MINUTE`] locations.
-fn minutes(sizes: &[usize]) -> Vec<u32> {
-    let (mut minute, mut in_minute) = (0, 0);
-    sizes
-        .iter()
-        .map(|&size| {
-            if in_minute > 0 && in_minute + size > PER_MINUTE {
-                minute += 1;
-                in_minute = 0;
-            }
-            in_minute += size;
-            minute
-        })
-        .collect()
-}
-/// Days asked for, from midnight UTC: three, so 24 hours lie ahead even from a grid fetched late in
-/// the evening and a refresh or two old.
-const FORECAST_DAYS: u8 = 3;
+/// Height of a cell, degrees of latitude (7.0 km).
+pub const LAT_STEP: f64 = 0.063;
+/// Width of a cell at its edge nearer the equator, km.
+pub const CELL_KM: f64 = 7.0;
+/// Farthest a place is from its cell's centre, km.
+pub const MAX_DISTANCE_KM: f64 = 5.0;
+/// Kilometres in a degree of longitude at the equator.
+const KM_PER_DEGREE: f64 = 111.32;
+/// The hourly variables asked: 10, so a location stays one weighted call.
+pub const VARIABLES: [&str; 10] = [
+    "precipitation",
+    "precipitation_probability",
+    "weather_code",
+    "temperature_2m",
+    "wind_speed_10m",
+    "wind_gusts_10m",
+    "freezing_level_height",
+    "cloud_cover",
+    "visibility",
+    "snowfall",
+];
+/// Days asked, from midnight in Italy: today and the next four (the planning days), plus one so a
+/// hike on the fifth day can return after midnight.
+pub const FORECAST_DAYS: u8 = 6;
+/// Cells per request.
+pub const BATCH: usize = 100;
 
 /// Fetching the forecast failed.
 #[must_use]
@@ -74,42 +66,60 @@ pub enum ForecastError {
     /// Open-Meteo answered 429 Too Many Requests, maybe saying how long to wait.
     #[error("forecast: Open-Meteo says too many requests")]
     RateLimited(Option<Duration>),
-    /// The fetch would pass our own daily cap.
-    #[error("forecast: {needed} calls would pass the cap of {limit} a day ({used} used)")]
-    OverBudget {
-        /// Calls the fetch needs.
-        needed: u32,
-        /// Calls spent in the last 24 hours.
-        used: u32,
-        /// The cap.
-        limit: u32,
-    },
 }
 
-/// One hour's forecast at a grid point.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct Hour {
-    /// Rain in the hour, mm.
-    pub precipitation_mm: Option<f32>,
-    /// Chance of more than 0.1 mm, percent.
-    pub probability_pct: Option<f32>,
-    /// WMO weather code.
-    pub weather_code: Option<u8>,
+/// The longitude step of the cells in `row`: [`CELL_KM`] at the row's edge nearer the equator,
+/// rounded to 0.0001° (as `data/italy-land-points.py`).
+pub fn lon_step(row: i64) -> f64 {
+    let south = row as f64 * LAT_STEP;
+    let north = (row + 1) as f64 * LAT_STEP;
+    let edge = if south < 0.0 && north > 0.0 {
+        0.0
+    } else {
+        south.abs().min(north.abs())
+    };
+    (CELL_KM / (KM_PER_DEGREE * edge.to_radians().cos()) * 1e4).round() / 1e4
 }
 
-impl Hour {
-    /// A thunderstorm (WMO codes 95–99).
-    pub fn storm(&self) -> bool {
-        self.weather_code.is_some_and(|code| code >= 95)
+/// A forecast cell: the cache key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Cell {
+    /// Column in its row, from longitude 0 eastwards.
+    pub column: i64,
+    /// Row, from the equator northwards.
+    pub row: i64,
+}
+
+impl Cell {
+    /// The cell holding `lon`, `lat`.
+    pub fn containing(lon: f64, lat: f64) -> Self {
+        let row = (lat / LAT_STEP).floor() as i64;
+        Self {
+            column: (lon / lon_step(row)).floor() as i64,
+            row,
+        }
+    }
+
+    /// Longitude and latitude of the centre, where the forecast is asked (to 0.0001°).
+    pub fn centre(self) -> (f64, f64) {
+        let round = |value: f64| (value * 1e4).round() / 1e4;
+        (
+            round((self.column as f64 + 0.5) * lon_step(self.row)),
+            round((self.row as f64 + 0.5) * LAT_STEP),
+        )
+    }
+
+    /// Whether the cell is on Italian land or a coast ([`LAND_POINTS`]): only those are fetched.
+    pub fn on_land(self) -> bool {
+        land().contains(&(self.column, self.row))
     }
 }
 
-/// The grid points on Italian land, and the nearest one to every corner of its coastline (so coasts and
-/// islands of any size have one), as `i j` lines: the point at `i` × [`GRID_STEP`] E, `j` × it N.
-/// Made by `data/italy-land-points.py` from the Protezione Civile's alert zones.
+/// The cells on Italian land, and those holding a corner of a coastline (so coasts and islands of
+/// any size have one), as `column row` lines. Made by `data/italy-land-points.py` from the
+/// Protezione Civile's alert zones.
 pub const LAND_POINTS: &str = include_str!("../data/italy-land-points.txt");
 
-/// [`LAND_POINTS`] as grid indices.
 fn land() -> &'static std::collections::HashSet<(i64, i64)> {
     static LAND: std::sync::OnceLock<std::collections::HashSet<(i64, i64)>> =
         std::sync::OnceLock::new();
@@ -117,120 +127,74 @@ fn land() -> &'static std::collections::HashSet<(i64, i64)> {
         LAND_POINTS
             .lines()
             .filter_map(|line| {
-                let (i, j) = line.split_once(' ')?;
-                Some((i.parse().ok()?, j.parse().ok()?))
+                let (column, row) = line.split_once(' ')?;
+                Some((column.parse().ok()?, row.parse().ok()?))
             })
             .collect()
     })
 }
 
-/// The forecast for the whole grid.
+/// One hour's forecast at a cell. Every value may be missing: missing is never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Hour {
+    /// Rain, showers and snow (water) in the hour, mm.
+    pub precipitation_mm: Option<f32>,
+    /// Chance of more than 0.1 mm in the hour, percent.
+    pub probability_pct: Option<f32>,
+    /// WMO weather code.
+    pub weather_code: Option<u8>,
+    /// Air temperature at 2 m at the cell's elevation, °C.
+    #[serde(default)]
+    pub temperature_c: Option<f32>,
+    /// Wind at 10 m, km/h.
+    #[serde(default)]
+    pub wind_kmh: Option<f32>,
+    /// Gusts at 10 m in the hour, km/h.
+    #[serde(default)]
+    pub gusts_kmh: Option<f32>,
+    /// Altitude of the 0 °C level, metres above sea level.
+    #[serde(default)]
+    pub freezing_level_m: Option<f32>,
+    /// Cloud cover, percent.
+    #[serde(default)]
+    pub cloud_cover_pct: Option<f32>,
+    /// Visibility, metres.
+    #[serde(default)]
+    pub visibility_m: Option<f32>,
+    /// Snowfall in the hour, cm.
+    #[serde(default)]
+    pub snowfall_cm: Option<f32>,
+}
+
+impl Hour {
+    /// A thunderstorm (WMO codes 95–99).
+    pub fn storm(&self) -> bool {
+        self.weather_code.is_some_and(|code| code >= 95)
+    }
+
+    /// Whether the rain values are there: an hour without them counts as no forecast.
+    pub fn has_rain_values(&self) -> bool {
+        self.probability_pct.is_some() && self.precipitation_mm.is_some()
+    }
+}
+
+/// The forecast of one cell.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Grid {
-    /// Longitude of the first column.
-    pub lon0: f64,
-    /// Latitude of the first row.
-    pub lat0: f64,
-    /// Columns.
-    pub columns: usize,
-    /// Rows.
-    pub rows: usize,
-    /// End of each hour (unix seconds); the same for every point.
+pub struct CellForecast {
+    /// The cell.
+    pub cell: Cell,
+    /// Elevation the temperatures are for (Open-Meteo's, at the cell's centre), metres.
+    pub elevation_m: Option<f32>,
+    /// End of each hour (unix seconds): the values cover the hour before it.
     pub times: Vec<i64>,
-    /// Per point (row by row from the south-west), per hour; empty at the points not fetched (sea,
-    /// neighbouring countries).
-    pub hours: Vec<Vec<Hour>>,
+    /// Per hour.
+    pub hours: Vec<Hour>,
     /// When it was fetched.
     #[serde(with = "time::serde::rfc3339")]
     pub fetched_at: OffsetDateTime,
 }
 
-/// A grid point: which one, and where.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GridPoint {
-    /// Index into [`Grid::hours`].
-    pub index: usize,
-    /// Its longitude.
-    pub lon: f64,
-    /// Its latitude.
-    pub lat: f64,
-}
-
-impl Grid {
-    /// The points of a grid over `region`: first longitude and latitude, columns, rows.
-    pub fn points(region: &Region) -> (f64, f64, usize, usize) {
-        let lon0 = (region.west / GRID_STEP).floor() * GRID_STEP;
-        let lat0 = (region.south / GRID_STEP).floor() * GRID_STEP;
-        let columns = ((region.east - lon0) / GRID_STEP).ceil() as usize + 1;
-        let rows = ((region.north - lat0) / GRID_STEP).ceil() as usize + 1;
-        (lon0, lat0, columns, rows)
-    }
-
-    /// Which points of the grid over `region` are fetched: those on Italian land ([`LAND_POINTS`]).
-    /// A region with none of them (outside Italy) has every point fetched.
-    pub fn fetched(region: &Region) -> Vec<bool> {
-        let (lon0, lat0, columns, rows) = Self::points(region);
-        let (i0, j0) = (
-            (lon0 / GRID_STEP).round() as i64,
-            (lat0 / GRID_STEP).round() as i64,
-        );
-        let land = land();
-        let mask: Vec<bool> = (0..rows)
-            .flat_map(|row| {
-                (0..columns)
-                    .map(move |column| land.contains(&(i0 + column as i64, j0 + row as i64)))
-            })
-            .collect();
-        if mask.contains(&true) {
-            mask
-        } else {
-            vec![true; mask.len()]
-        }
-    }
-
-    /// The grid point nearest to `lon`, `lat` that has a forecast: the nearest point, or on a coast
-    /// the nearest of its neighbours on land. `None` outside the grid or far out at sea.
-    pub fn nearest(&self, lon: f64, lat: f64) -> Option<GridPoint> {
-        let column = ((lon - self.lon0) / GRID_STEP).round() as i64;
-        let row = ((lat - self.lat0) / GRID_STEP).round() as i64;
-        let mut candidates: Vec<(f64, usize, usize)> = Vec::new();
-        for (d_column, d_row) in [
-            (0, 0),
-            (-1, 0),
-            (1, 0),
-            (0, -1),
-            (0, 1),
-            (-1, -1),
-            (-1, 1),
-            (1, -1),
-            (1, 1),
-        ] {
-            let (c, r) = (column + d_column, row + d_row);
-            if c < 0 || r < 0 || c as usize >= self.columns || r as usize >= self.rows {
-                continue;
-            }
-            let (c, r) = (c as usize, r as usize);
-            if self
-                .hours
-                .get(r * self.columns + c)
-                .is_some_and(Vec::is_empty)
-            {
-                continue; // not fetched: sea
-            }
-            let (x, y) = (
-                self.lon0 + c as f64 * GRID_STEP,
-                self.lat0 + r as f64 * GRID_STEP,
-            );
-            candidates.push(((x - lon).powi(2) + (y - lat).powi(2), c, r));
-        }
-        let (_, column, row) = candidates.into_iter().min_by(|a, b| a.0.total_cmp(&b.0))?;
-        Some(GridPoint {
-            index: row * self.columns + column,
-            lon: round_3(self.lon0 + column as f64 * GRID_STEP),
-            lat: round_3(self.lat0 + row as f64 * GRID_STEP),
-        })
-    }
-
+impl CellForecast {
     /// The hour holding `time` (values cover the hour before each time), if forecast.
     pub fn hour_index(&self, time: OffsetDateTime) -> Option<usize> {
         let seconds = time.unix_timestamp();
@@ -239,85 +203,93 @@ impl Grid {
         (index < self.times.len() && seconds > first_start).then_some(index)
     }
 
-    /// The forecast at `point` for the hour holding `time`.
-    pub fn at(&self, point: GridPoint, time: OffsetDateTime) -> Option<Hour> {
-        let hour = self.hour_index(time)?;
-        self.hours.get(point.index)?.get(hour).copied()
+    /// The forecast for the hour holding `time`.
+    pub fn at(&self, time: OffsetDateTime) -> Option<Hour> {
+        self.hours.get(self.hour_index(time)?).copied()
     }
 
-    /// Whether this grid covers `region` (a saved grid may be from another region). Coordinates
-    /// are compared to a millionth of a degree: read back from JSON they may differ in the last bit.
-    pub fn covers(&self, region: &Region) -> bool {
-        let (lon0, lat0, columns, rows) = Self::points(region);
-        (lon0 - self.lon0).abs() < 1e-6
-            && (lat0 - self.lat0).abs() < 1e-6
-            && (columns, rows) == (self.columns, self.rows)
+    /// End of the last hour forecast: the real horizon.
+    pub fn until(&self) -> Option<OffsetDateTime> {
+        OffsetDateTime::from_unix_timestamp(*self.times.last()?).ok()
     }
 
-    /// Calls a fetch over `region` costs: one per point fetched ([`Self::fetched`]).
-    pub fn cost(region: &Region) -> u32 {
-        Self::fetched(region)
-            .iter()
-            .filter(|&&fetched| fetched)
-            .count() as u32
-    }
-}
-
-fn round_3(value: f64) -> f64 {
-    (value * 1000.0).round() / 1000.0
-}
-
-/// The latest forecast grid.
-#[derive(Debug)]
-pub struct ForecastCache {
-    grid: RwLock<Option<std::sync::Arc<Grid>>>,
-    stale_after: time::Duration,
-}
-
-impl Default for ForecastCache {
-    /// For the default refresh interval.
-    fn default() -> Self {
-        Self::new(DEFAULT_REFRESH)
-    }
-}
-
-impl ForecastCache {
-    /// Empty; a grid counts as outdated after two refresh intervals.
-    pub fn new(refresh: Duration) -> Self {
-        Self {
-            grid: RwLock::default(),
-            stale_after: time::Duration::try_from(refresh * 2).unwrap_or(time::Duration::DAY),
-        }
-    }
-
-    /// Whether `grid` is outdated at `now`.
-    pub fn is_stale(&self, grid: &Grid, now: OffsetDateTime) -> bool {
-        now - grid.fetched_at > self.stale_after
-    }
-
-    /// Replaces the grid.
-    pub fn set(&self, grid: Grid) {
-        *self.grid.write().expect("forecast lock poisoned") = Some(std::sync::Arc::new(grid));
-    }
-
-    /// The grid, once fetched.
-    pub fn get(&self) -> Option<std::sync::Arc<Grid>> {
-        self.grid.read().expect("forecast lock poisoned").clone()
+    /// Drops the hours already past at `now` (the one holding `now` stays).
+    pub fn drop_past(&mut self, now: OffsetDateTime) {
+        let past = self
+            .times
+            .partition_point(|&end| end < now.unix_timestamp());
+        self.times.drain(..past);
+        self.hours.drain(..past.min(self.hours.len()));
     }
 }
 
 /// Open-Meteo's answer for one location (only what we read).
 #[derive(Debug, Deserialize)]
 struct Location {
+    elevation: Option<f32>,
     hourly: Hourly,
 }
 
 #[derive(Debug, Deserialize)]
 struct Hourly {
     time: Vec<i64>,
+    #[serde(default)]
     precipitation: Vec<Option<f32>>,
+    #[serde(default)]
     precipitation_probability: Vec<Option<f32>>,
+    #[serde(default)]
     weather_code: Vec<Option<f32>>,
+    #[serde(default)]
+    temperature_2m: Vec<Option<f32>>,
+    #[serde(default)]
+    wind_speed_10m: Vec<Option<f32>>,
+    #[serde(default)]
+    wind_gusts_10m: Vec<Option<f32>>,
+    #[serde(default)]
+    freezing_level_height: Vec<Option<f32>>,
+    #[serde(default)]
+    cloud_cover: Vec<Option<f32>>,
+    #[serde(default)]
+    visibility: Vec<Option<f32>>,
+    #[serde(default)]
+    snowfall: Vec<Option<f32>>,
+}
+
+impl Location {
+    /// The cell's forecast, ending with the last hour that has rain values.
+    fn into_forecast(self, cell: Cell, fetched_at: OffsetDateTime) -> CellForecast {
+        let h = self.hourly;
+        let value = |values: &[Option<f32>], i: usize| values.get(i).copied().flatten();
+        let mut hours: Vec<Hour> = (0..h.time.len())
+            .map(|i| Hour {
+                precipitation_mm: value(&h.precipitation, i),
+                probability_pct: value(&h.precipitation_probability, i),
+                weather_code: value(&h.weather_code, i).map(|code| code as u8),
+                temperature_c: value(&h.temperature_2m, i),
+                wind_kmh: value(&h.wind_speed_10m, i),
+                gusts_kmh: value(&h.wind_gusts_10m, i),
+                freezing_level_m: value(&h.freezing_level_height, i),
+                cloud_cover_pct: value(&h.cloud_cover, i),
+                visibility_m: value(&h.visibility, i),
+                snowfall_cm: value(&h.snowfall, i),
+            })
+            .collect();
+        // The horizon is where the data ends, not where we asked it to
+        let last = hours
+            .iter()
+            .rposition(Hour::has_rain_values)
+            .map_or(0, |i| i + 1);
+        hours.truncate(last);
+        let mut times = h.time;
+        times.truncate(last);
+        CellForecast {
+            cell,
+            elevation_m: self.elevation,
+            times,
+            hours,
+            fetched_at,
+        }
+    }
 }
 
 /// Downloads forecasts from Open-Meteo.
@@ -336,103 +308,18 @@ impl ForecastSource {
         })
     }
 
-    /// The whole grid over `region`, spending calls from `calls`; refused up front if they don't
-    /// fit under the cap.
-    pub async fn grid(&self, region: &Region, calls: &mut Calls) -> Result<Grid, ForecastError> {
-        calls.check(Grid::cost(region))?;
-        let (lon0, lat0, columns, rows) = Grid::points(region);
-        let fetched = Grid::fetched(region);
-        let coordinates: Vec<(f64, f64)> = (0..rows)
-            .flat_map(|row| {
-                (0..columns).map(move |column| {
-                    (
-                        round_3(lon0 + column as f64 * GRID_STEP),
-                        round_3(lat0 + row as f64 * GRID_STEP),
-                    )
-                })
-            })
-            .zip(&fetched)
-            .filter_map(|(point, &fetched)| fetched.then_some(point))
-            .collect();
-        let mut times: Option<Vec<i64>> = None;
-        let mut hours = Vec::with_capacity(coordinates.len());
-        let batches: Vec<&[(f64, f64)]> = coordinates.chunks(BATCH).collect();
-        let sizes: Vec<usize> = batches.iter().map(|batch| batch.len()).collect();
-        let started = tokio::time::Instant::now();
-        for (batch, minute) in batches.into_iter().zip(minutes(&sizes)) {
-            // Open-Meteo's per-minute limit: wait for this batch's minute
-            tokio::time::sleep_until(started + Duration::from_secs(60 * u64::from(minute))).await;
-            calls.spend(batch.len() as u32).await?;
-            for location in self.batch(batch).await? {
-                let Hourly {
-                    time,
-                    precipitation,
-                    precipitation_probability,
-                    weather_code,
-                } = location.hourly;
-                match &times {
-                    None => times = Some(time.clone()),
-                    Some(first) if *first != time => {
-                        return Err(ForecastError::Format(
-                            "grid points with different hours".to_owned(),
-                        ));
-                    }
-                    Some(_) => {}
-                }
-                hours.push(
-                    (0..time.len())
-                        .map(|i| Hour {
-                            precipitation_mm: precipitation.get(i).copied().flatten(),
-                            probability_pct: precipitation_probability.get(i).copied().flatten(),
-                            weather_code: weather_code
-                                .get(i)
-                                .copied()
-                                .flatten()
-                                .map(|code| code as u8),
-                        })
-                        .collect(),
-                );
-            }
-        }
-        if hours.len() != coordinates.len() {
-            return Err(ForecastError::Format(format!(
-                "{} grid points asked, {} answered",
-                coordinates.len(),
-                hours.len()
-            )));
-        }
-        // Back on the whole grid: the points not fetched stay empty
-        let mut answered = hours.into_iter();
-        let hours: Vec<Vec<Hour>> = fetched
-            .iter()
-            .map(|&fetched| {
-                if fetched {
-                    answered.next().unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
-            })
-            .collect();
-        Ok(Grid {
-            lon0,
-            lat0,
-            columns,
-            rows,
-            times: times.unwrap_or_default(),
-            hours,
-            fetched_at: OffsetDateTime::now_utc(),
-        })
-    }
-
-    async fn batch(&self, points: &[(f64, f64)]) -> Result<Vec<Location>, ForecastError> {
+    /// The forecasts of `cells` (at most [`BATCH`]) in one request. The caller has already counted
+    /// the calls ([`crate::budget`]).
+    pub async fn fetch(&self, cells: &[Cell]) -> Result<Vec<CellForecast>, ForecastError> {
+        let centres: Vec<(f64, f64)> = cells.iter().map(|cell| cell.centre()).collect();
         let join = |values: Vec<String>| values.join(",");
-        let longitudes = join(points.iter().map(|p| p.0.to_string()).collect());
-        let latitudes = join(points.iter().map(|p| p.1.to_string()).collect());
+        let longitudes = join(centres.iter().map(|c| c.0.to_string()).collect());
+        let latitudes = join(centres.iter().map(|c| c.1.to_string()).collect());
         let url = format!(
-            "{}/v1/forecast?latitude={latitudes}&longitude={longitudes}\
-             &hourly=precipitation,precipitation_probability,weather_code\
-             &forecast_days={FORECAST_DAYS}&timezone=GMT&timeformat=unixtime",
-            self.base
+            "{}/v1/forecast?latitude={latitudes}&longitude={longitudes}&hourly={}\
+             &forecast_days={FORECAST_DAYS}&timezone=Europe%2FRome&timeformat=unixtime",
+            self.base,
+            VARIABLES.join(",")
         );
         let response = self
             .client
@@ -456,130 +343,27 @@ impl ForecastSource {
             .json()
             .await
             .map_err(|e| ForecastError::Format(e.to_string()))?;
-        // One location comes back as an object, several as a list
+        // One location comes back as an object, several as a list in the order asked
         let list = match body {
             serde_json::Value::Array(list) => list,
             single => vec![single],
         };
+        if list.len() != cells.len() {
+            return Err(ForecastError::Format(format!(
+                "{} cells asked, {} answered",
+                cells.len(),
+                list.len()
+            )));
+        }
+        let now = OffsetDateTime::now_utc();
         list.into_iter()
-            .map(|location| {
-                serde_json::from_value(location).map_err(|e| ForecastError::Format(e.to_string()))
+            .zip(cells)
+            .map(|(location, &cell)| {
+                let location: Location = serde_json::from_value(location)
+                    .map_err(|e| ForecastError::Format(e.to_string()))?;
+                Ok(location.into_forecast(cell, now))
             })
             .collect()
-    }
-}
-
-/// The Open-Meteo calls ledger: the daily cap, saved to disk before every call is sent.
-#[derive(Debug)]
-pub struct Calls {
-    budget: CallBudget,
-    store: Option<Store>,
-}
-
-impl Calls {
-    /// A ledger over `budget`, saved in `store` if given.
-    pub fn new(budget: CallBudget, store: Option<Store>) -> Self {
-        Self { budget, store }
-    }
-
-    /// Whether `needed` calls fit under the cap now.
-    fn check(&mut self, needed: u32) -> Result<(), ForecastError> {
-        let now = OffsetDateTime::now_utc();
-        if self.budget.allows(now, needed) {
-            Ok(())
-        } else {
-            Err(ForecastError::OverBudget {
-                needed,
-                used: self.budget.used(now),
-                limit: self.budget.limit(),
-            })
-        }
-    }
-
-    /// Records `calls` about to be sent, on disk first; refuses if they don't fit.
-    async fn spend(&mut self, calls: u32) -> Result<(), ForecastError> {
-        self.check(calls)?;
-        self.budget.spend(OffsetDateTime::now_utc(), calls);
-        if let Some(store) = &self.store
-            && let Err(error) = store.save_calls(&self.budget.spent()).await
-        {
-            tracing::warn!(%error, "could not save the forecast call record");
-        }
-        Ok(())
-    }
-
-    /// When `needed` calls fit under the cap again.
-    pub fn room_at(&mut self, needed: u32) -> Option<OffsetDateTime> {
-        self.budget.room_at(OffsetDateTime::now_utc(), needed)
-    }
-}
-
-/// How long to wait after `failures` failures in a row: 10 minutes, doubling, at most `refresh`;
-/// never less than what Open-Meteo asked for.
-pub fn retry_wait(failures: u32, refresh: Duration, asked: Option<Duration>) -> Duration {
-    let doubled = RETRY.saturating_mul(1 << failures.saturating_sub(1).min(16));
-    doubled.min(refresh).max(asked.unwrap_or_default())
-}
-
-/// Keeps the grid fresh, forever: reuses a saved grid younger than `refresh`, then fetches every
-/// `refresh`; after failures waits as [`retry_wait`] says, and when over the cap until there is
-/// room again.
-pub async fn run_updates(
-    source: ForecastSource,
-    region: Region,
-    cache: std::sync::Arc<ForecastCache>,
-    refresh: Duration,
-    mut calls: Calls,
-    store: Option<Store>,
-) {
-    let mut next = OffsetDateTime::now_utc();
-    if let Some(store) = &store
-        && let Some(grid) = store.load_grid().await
-        && grid.covers(&region)
-    {
-        next = grid.fetched_at + refresh;
-        tracing::info!(fetched_at = %grid.fetched_at, "saved forecast reused");
-        cache.set(grid);
-    }
-    let mut failures = 0;
-    loop {
-        let wait = next - OffsetDateTime::now_utc();
-        if wait.is_positive() {
-            tokio::time::sleep(wait.unsigned_abs()).await;
-        }
-        let now = OffsetDateTime::now_utc();
-        next = match source.grid(&region, &mut calls).await {
-            Ok(grid) => {
-                tracing::info!(
-                    points = grid.hours.len(),
-                    hours = grid.times.len(),
-                    "forecast fetched"
-                );
-                if let Some(store) = &store
-                    && let Err(error) = store.save_grid(&grid).await
-                {
-                    tracing::warn!(%error, "could not save the forecast");
-                }
-                cache.set(grid);
-                failures = 0;
-                now + refresh
-            }
-            Err(error @ ForecastError::OverBudget { .. }) => {
-                let room = calls.room_at(Grid::cost(&region)).unwrap_or(now + refresh);
-                tracing::error!(%error, retry_at = %room, "forecast fetch skipped: daily cap");
-                room.max(now + RETRY)
-            }
-            Err(error) => {
-                failures += 1;
-                let asked = match error {
-                    ForecastError::RateLimited(asked) => asked,
-                    _ => None,
-                };
-                let wait = retry_wait(failures, refresh, asked);
-                tracing::warn!(%error, failures, retry_in_s = wait.as_secs(), "forecast fetch failed");
-                now + wait
-            }
-        };
     }
 }
 
@@ -587,127 +371,126 @@ pub async fn run_updates(
 pub(crate) mod tests {
     use super::*;
 
+    use geo::Distance;
+    use geo::Haversine;
     use time::macros::datetime;
 
-    /// A 3 × 2 grid from 9.9 E, 44.1 N (0.15° apart) with three hours ending 12:00, 13:00, 14:00 UTC.
-    pub(crate) fn grid(hours: Vec<Vec<Hour>>) -> Grid {
+    /// A forecast for the cell holding 10.1 E, 44.0 N with `hours` ending 12:00, 13:00, … UTC.
+    pub(crate) fn cell_forecast(hours: Vec<Hour>) -> CellForecast {
         let noon = datetime!(2026-08-01 12:00 UTC).unix_timestamp();
-        Grid {
-            lon0: 9.9,
-            lat0: 44.1,
-            columns: 3,
-            rows: 2,
-            times: vec![noon, noon + 3600, noon + 7200],
+        CellForecast {
+            cell: Cell::containing(10.1, 44.0),
+            elevation_m: Some(1000.0),
+            times: (0..hours.len() as i64).map(|i| noon + i * 3600).collect(),
             hours,
             fetched_at: datetime!(2026-08-01 09:00 UTC),
         }
     }
 
     #[test]
-    fn never_more_than_500_locations_a_minute() {
-        // All of Italy: 18 batches of 100 and one of 10, five a minute
-        let italy: Vec<usize> = [vec![100; 18], vec![10]].concat();
-        assert_eq!(
-            minutes(&italy),
-            [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3]
-        );
-        // The pilot region (109 points) goes at once
-        assert_eq!(minutes(&[100, 9]), [0, 0]);
-        // A batch never waits alone: an odd size still starts a minute
-        assert_eq!(minutes(&[450, 100, 100]), [0, 1, 1]);
+    fn every_place_in_italy_is_within_5_km_of_its_cell_centre() {
+        // Every row from Lampedusa to the Alps: the far corner of a cell is under 5 km away
+        for row in (35.0 / LAT_STEP) as i64..=(47.5 / LAT_STEP) as i64 {
+            let step = lon_step(row);
+            let cell = Cell { column: 150, row };
+            let (lon, lat) = cell.centre();
+            let corner = (
+                cell.column as f64 * step,
+                if row as f64 * LAT_STEP < 0.0 {
+                    (row + 1) as f64 * LAT_STEP
+                } else {
+                    row as f64 * LAT_STEP
+                },
+            );
+            let km = Haversine.distance(
+                geo::Point::new(lon, lat),
+                geo::Point::new(corner.0, corner.1),
+            ) / 1000.0;
+            assert!(km <= MAX_DISTANCE_KM, "row {row}: {km} km");
+            assert!(km > 4.8, "cells as big as allowed: row {row}, {km} km");
+            assert_eq!(
+                Cell::containing(lon, lat),
+                cell,
+                "the centre is in its cell"
+            );
+            // The step's rounding is far from a tie, so Python and Rust agree on it
+            let exact = CELL_KM / (KM_PER_DEGREE * (row as f64 * LAT_STEP).to_radians().cos());
+            assert!(((exact * 1e4).fract() - 0.5).abs() > 1e-6, "row {row}");
+        }
+        // Around 44° N: 0.087° of longitude
+        assert!((lon_step(698) - 0.087).abs() < 0.001, "{}", lon_step(698));
     }
 
     #[test]
-    fn waits_longer_after_each_failure() {
-        let refresh = DEFAULT_REFRESH;
-        let minutes = |failures| retry_wait(failures, refresh, None).as_secs() / 60;
-        assert_eq!([1, 2, 3, 4, 5, 20].map(minutes), [10, 20, 40, 80, 160, 360]);
-        // Open-Meteo's Retry-After wins when longer
-        assert_eq!(
-            retry_wait(1, refresh, Some(Duration::from_secs(3600))),
-            Duration::from_secs(3600)
-        );
-        assert_eq!(
-            retry_wait(3, refresh, Some(Duration::from_secs(60))),
-            RETRY * 4
-        );
+    fn finds_the_cell_and_whether_it_is_on_land() {
+        // Castelnuovo di Garfagnana (10.41 E, 44.12 N): on land, its cell's centre within 5 km
+        let cell = Cell::containing(10.41, 44.12);
+        assert!(cell.on_land());
+        let (lon, lat) = cell.centre();
+        let km = Haversine.distance(geo::Point::new(lon, lat), geo::Point::new(10.41, 44.12));
+        assert!(km < 5000.0, "{km}");
+        // The open Tyrrhenian Sea and Milan's neighbour Lugano (Switzerland): no cell
+        assert!(!Cell::containing(11.0, 42.0).on_land());
+        assert!(!Cell::containing(8.95, 46.0).on_land());
+        // Lampedusa and Capri, small islands: a cell each
+        assert!(Cell::containing(12.6, 35.51).on_land());
+        assert!(Cell::containing(14.24, 40.55).on_land());
+        assert_eq!(land().len(), 6_832);
     }
 
     #[test]
-    fn the_pilot_grid_covers_the_region() {
-        let (lon0, lat0, columns, rows) = Grid::points(&Region::default());
-        assert!((lon0 - 9.15).abs() < 1e-9 && (lat0 - 43.35).abs() < 1e-9);
-        assert!(lon0 + (columns - 1) as f64 * GRID_STEP >= 11.38);
-        assert!(lat0 + (rows - 1) as f64 * GRID_STEP >= 44.45);
-        assert_eq!(columns * rows, 144);
-        // The Ligurian Sea off Livorno isn't fetched
-        let pilot = Grid::cost(&Region::default());
-        assert!((100..144).contains(&pilot), "{pilot}");
-        // All of Italy, its land and islands only, every 12 hours: under our daily cap
-        let italy = Region {
-            west: 6.6,
-            south: 35.4,
-            east: 18.6,
-            north: 47.1,
-        };
-        let refreshes_a_day = 24 / (DEFAULT_REFRESH.as_secs() / 3600) as u32;
-        assert_eq!(Grid::cost(&italy), 1_810);
-        assert!(Grid::cost(&italy) * refreshes_a_day < crate::budget::DEFAULT_DAILY_CALLS);
-        // Outside Italy (no land point): every point, so another region still works
-        let elsewhere = Region {
-            west: 0.0,
-            south: 50.0,
-            east: 0.5,
-            north: 50.3,
-        };
-        assert!(Grid::fetched(&elsewhere).iter().all(|&fetched| fetched));
-
-        let small = Region {
-            west: 9.91,
-            south: 44.11,
-            east: 10.19,
-            north: 44.24,
-        };
-        assert!(grid(vec![]).covers(&small));
-        assert!(!grid(vec![]).covers(&Region::default()));
-        // A grid saved with the 0.3° step (9 × 6 from 9.0 E, 43.2 N) is fetched again, not read
-        // with the new step
-        let old = Grid {
-            lon0: 9.0,
-            lat0: 43.2,
-            columns: 9,
-            rows: 6,
-            ..grid(vec![])
-        };
-        assert!(!old.covers(&Region::default()));
-    }
-
-    #[test]
-    fn finds_the_nearest_point_and_the_hour() {
-        let full = grid(vec![vec![Hour::default(); 3]; 6]);
-        let point = full.nearest(10.04, 44.27).expect("inside");
-        assert_eq!((point.index, point.lon, point.lat), (4, 10.05, 44.25));
-        assert_eq!(full.nearest(9.6, 44.1), None);
-        assert_eq!(full.nearest(9.9, 44.6), None);
-
-        // On a coast the nearest point is at sea (not fetched): the nearest neighbour on land
-        let mut hours = vec![vec![Hour::default(); 3]; 6];
-        hours[4] = Vec::new();
-        let coast = grid(hours);
-        let point = coast.nearest(10.04, 44.27).expect("a neighbour");
-        assert_eq!((point.index, point.lon, point.lat), (3, 9.9, 44.25));
-        // Far out at sea: nothing
-        let sea = grid(vec![Vec::new(); 6]);
-        assert_eq!(sea.nearest(10.04, 44.27), None);
-
+    fn finds_the_hour_and_drops_the_past() {
+        let mut forecast = cell_forecast(vec![Hour::default(); 3]);
         // Values cover the hour before each time
-        let grid = full;
-        assert_eq!(grid.hour_index(datetime!(2026-08-01 11:00:01 UTC)), Some(0));
-        assert_eq!(grid.hour_index(datetime!(2026-08-01 12:00 UTC)), Some(0));
-        assert_eq!(grid.hour_index(datetime!(2026-08-01 12:30 UTC)), Some(1));
-        assert_eq!(grid.hour_index(datetime!(2026-08-01 14:00 UTC)), Some(2));
-        assert_eq!(grid.hour_index(datetime!(2026-08-01 14:01 UTC)), None);
-        assert_eq!(grid.hour_index(datetime!(2026-08-01 10:59 UTC)), None);
+        assert_eq!(
+            forecast.hour_index(datetime!(2026-08-01 11:00:01 UTC)),
+            Some(0)
+        );
+        assert_eq!(
+            forecast.hour_index(datetime!(2026-08-01 12:00 UTC)),
+            Some(0)
+        );
+        assert_eq!(
+            forecast.hour_index(datetime!(2026-08-01 12:30 UTC)),
+            Some(1)
+        );
+        assert_eq!(
+            forecast.hour_index(datetime!(2026-08-01 14:00 UTC)),
+            Some(2)
+        );
+        assert_eq!(forecast.hour_index(datetime!(2026-08-01 14:01 UTC)), None);
+        assert_eq!(forecast.hour_index(datetime!(2026-08-01 10:59 UTC)), None);
+        assert_eq!(forecast.until(), Some(datetime!(2026-08-01 14:00 UTC)));
+        forecast.drop_past(datetime!(2026-08-01 12:30 UTC));
+        assert_eq!(forecast.times.len(), 2);
+        assert_eq!(forecast.hours.len(), 2);
+        assert_eq!(
+            forecast.hour_index(datetime!(2026-08-01 12:30 UTC)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn the_horizon_is_where_the_data_ends() {
+        let location: Location = serde_json::from_value(serde_json::json!({
+            "elevation": 938.0,
+            "hourly": {
+                "time": [3600, 7200, 10800, 14400],
+                "precipitation": [0.0, 1.2, null, null],
+                "precipitation_probability": [5, 60, 70, null],
+                "weather_code": [3, 95, null, null],
+                "temperature_2m": [3.5, 2.0, 1.0, 0.5],
+            }
+        }))
+        .expect("an answer");
+        let forecast =
+            location.into_forecast(Cell { column: 1, row: 1 }, OffsetDateTime::UNIX_EPOCH);
+        // The last two hours have no rain values: never served, whatever the other variables say
+        assert_eq!(forecast.times, vec![3600, 7200]);
+        assert!(forecast.hours[1].storm());
+        assert_eq!(forecast.hours[0].temperature_c, Some(3.5));
+        assert_eq!(forecast.hours[0].wind_kmh, None, "missing stays missing");
+        assert_eq!(forecast.elevation_m, Some(938.0));
     }
 
     #[test]

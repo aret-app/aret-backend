@@ -1,20 +1,20 @@
-//! weather-svc end to end against fake sources: a Radar-DPC API that serves GeoTIFF pictures and an
-//! Open-Meteo that forecasts rain from 13 hours after the start of the current hour.
+//! weather-svc end to end against fake sources: a Radar-DPC API that serves GeoTIFF pictures, an
+//! Open-Meteo that forecasts rain from late morning ([`common::rain_from`]) and a GitHub with an
+//! alert bulletin.
+
+mod common;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use aret_auth::testing::TestKeys;
+use aret_weather::AppState;
 use aret_weather::alerts::AlertSource;
-use aret_weather::budget::CallBudget;
-use aret_weather::forecast::{Calls, ForecastError, ForecastSource, Grid};
 use aret_weather::radar::{self, RadarSource};
 use aret_weather::region::Region;
 use aret_weather::store::Store;
-use aret_weather::{AppState, router};
 use axum::Json;
 use axum::Router;
 use axum::body::Body;
@@ -23,42 +23,10 @@ use axum::http::header::{AUTHORIZATION, CACHE_CONTROL};
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
+use common::{app, call, call_as_anyone, call_json, get_json, post_json, rain_from, serve};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tower::ServiceExt;
-
-/// The start of the current hour: the fake forecast's times count from here, so a hike planned
-/// from it stays within the 24 hours forecasts cover, whenever the tests run.
-fn anchor() -> i64 {
-    let now = OffsetDateTime::now_utc().unix_timestamp();
-    now - now.rem_euclid(3_600)
-}
-
-/// When the rain begins for the test hike: the first whole hour at least 2 hours from now that is
-/// between 09:00 and 14:00 in Italy. The hike starts 25 minutes before, so it is a morning or midday
-/// walk inside the forecast's 24 hours that never crosses midnight, whenever the test runs.
-fn rain_from() -> i64 {
-    (2..=26)
-        .map(|hours| anchor() + hours * 3600)
-        .find(|&time| {
-            let at = OffsetDateTime::from_unix_timestamp(time).expect("time");
-            (9..=14).contains(
-                &at.to_offset(aret_weather::alerts::italian_offset(at))
-                    .hour(),
-            )
-        })
-        .expect("09:00 to 14:00 comes every day")
-}
-
-/// Starts `app` on a free local port.
-async fn serve(app: Router) -> SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let address = listener.local_addr().expect("address");
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("fake source") });
-    address
-}
 
 /// A GeoTIFF as Radar-DPC's: rain rates on 10-km cells in its transverse Mercator (origin 12.5 E,
 /// 42 N on WGS 84, `geodetic` 4326), 400 km to 200 km east of 12.5 E: 30 mm/h west of the
@@ -167,6 +135,28 @@ async fn fake_radar(
     (serve(app).await, served)
 }
 
+/// `GET path` as a logged-in hiker: the answer's `Cache-Control`.
+async fn cache_control(app: &Router, path: &str) -> String {
+    let login = format!(
+        "Bearer {}",
+        common::keys().token_for("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
+    );
+    let request = Request::get(path)
+        .header(AUTHORIZATION, login)
+        .body(Body::empty())
+        .expect("request");
+    let response = app
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router never fails");
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    response.headers()[CACHE_CONTROL]
+        .to_str()
+        .expect("text")
+        .to_owned()
+}
+
 /// The pixels of a PNG.
 fn pixels(png: &[u8]) -> Vec<u8> {
     let decoder = png::Decoder::new(std::io::Cursor::new(png));
@@ -174,82 +164,6 @@ fn pixels(png: &[u8]) -> Vec<u8> {
     let mut pixels = vec![0; reader.output_buffer_size().expect("size")];
     reader.next_frame(&mut pixels).expect("pixels");
     pixels
-}
-
-/// Open-Meteo: 48 hours per location, rain likely from [`rain_from`], a storm 2 hours later.
-async fn fake_forecast(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
-    let start = anchor();
-    let rain = rain_from();
-    let times: Vec<i64> = (1..=48).map(|h| start - 86_400 + h * 3600).collect();
-    let rainy = |time: i64| time > rain;
-    let location = json!({
-        "hourly": {
-            "time": times,
-            "precipitation": times.iter().map(|&t| if rainy(t) { 2.0 } else { 0.0 }).collect::<Vec<_>>(),
-            "precipitation_probability": times.iter().map(|&t| if rainy(t) { 80 } else { 5 }).collect::<Vec<_>>(),
-            "weather_code": times.iter().map(|&t| if t > rain + 2 * 3600 { 95 } else { 3 }).collect::<Vec<_>>(),
-        }
-    });
-    let count = query["latitude"].split(',').count();
-    Json(if count == 1 {
-        location
-    } else {
-        Value::Array(vec![location; count])
-    })
-}
-
-/// A generous call ledger, in memory.
-fn calls() -> Calls {
-    Calls::new(CallBudget::new(10_000, &[]), None)
-}
-
-/// One test key for the whole file: the API trusts it, and [`call`] logs in with it.
-fn keys() -> &'static TestKeys {
-    static KEYS: OnceLock<TestKeys> = OnceLock::new();
-    KEYS.get_or_init(|| TestKeys::generate("test-key"))
-}
-
-/// The API, trusting the test key.
-fn app(state: AppState) -> Router {
-    router(state, Arc::new(keys().verifier()))
-}
-
-/// `request` with a hiker's login.
-fn with_login(mut request: Request<Body>) -> Request<Body> {
-    let login = format!(
-        "Bearer {}",
-        keys().token_for("0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
-    );
-    request
-        .headers_mut()
-        .insert(AUTHORIZATION, login.parse().expect("header value"));
-    request
-}
-
-/// Sends `request` as a logged-in hiker.
-async fn call(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
-    call_as_anyone(app, with_login(request)).await
-}
-
-/// Sends `request` as it is: no login added.
-async fn call_as_anyone(app: &Router, request: Request<Body>) -> (StatusCode, Vec<u8>) {
-    let response = app
-        .clone()
-        .oneshot(request)
-        .await
-        .expect("router never fails");
-    let status = response.status();
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    (status, body.to_vec())
-}
-
-fn route_request(body: &Value) -> Request<Body> {
-    Request::post("/v1/route")
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("request")
 }
 
 /// A fake GitHub with one Protezione Civile alert bulletin, `name`: its last commit, and both days'
@@ -303,17 +217,13 @@ fn fake_github(name: &str) -> Router {
         )
 }
 
-fn get_json(path: &str) -> Request<Body> {
-    Request::get(path).body(Body::empty()).expect("request")
-}
-
 #[tokio::test]
 async fn radar_frames_forecast_and_rain_along_a_route() {
     let latest = radar::on_step(OffsetDateTime::now_utc());
     let (dpc, _) = fake_radar(latest, None, geotiff(4326)).await;
-    let meteo = serve(Router::new().route("/v1/forecast", get(fake_forecast))).await;
+    let (meteo, asked) = common::fake_meteo(6 * 24, Duration::ZERO).await;
     let region = Region::default();
-    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    let state = AppState::new(region, common::cache(&meteo, 9_000, None));
     let app = app(state.clone());
 
     // Without a login: refused
@@ -322,14 +232,12 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
 
-    // Before any fetch: no frames, and forecasts not ready
+    // Before any fetch: no frames
     let (status, body) = call(&app, get_json("/v1/radar")).await;
     assert_eq!(status, StatusCode::OK);
     let list: Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(list["frames"], json!([]));
     assert_eq!(list["stale"], true);
-    let (status, _) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
     // One radar frame: zoom 7 rendered from the picture (2 tiles over the pilot region), zooms 5 and
     // 6 made from it
@@ -344,13 +252,8 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     assert_eq!(frame.tiles.len(), 6);
     state.radar.push(frame);
 
-    let response = app
-        .clone()
-        .oneshot(with_login(get_json("/v1/radar")))
-        .await
-        .expect("router never fails");
     assert_eq!(
-        response.headers()[CACHE_CONTROL],
+        cache_control(&app, "/v1/radar").await,
         "private, max-age=60",
         "the list changes every 5 minutes"
     );
@@ -381,14 +284,8 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
         )
     };
     // Tiles never change: the device keeps them; private, as they need the login
-    let response = app
-        .clone()
-        .oneshot(with_login(get_json(&tile(7, 67, 46))))
-        .await
-        .expect("router never fails");
-    assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
-        response.headers()[CACHE_CONTROL],
+        cache_control(&app, &tile(7, 67, 46)).await,
         "private, max-age=7200, immutable"
     );
     assert!(
@@ -397,9 +294,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     );
     // 8.4 to 11.25 E, all west of 12.5 E: rain everywhere, in Aret's blue scale
     let rain = aret_weather::palette::rain_rgba(30.0);
-    let png = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
+    let (_, png) = call(&app, get_json(&tile(7, 67, 46))).await;
     assert!(pixels(&png).chunks(4).all(|pixel| pixel == rain));
     // 11.25 to 14.06 E: rain up to the central meridian (pixel 113's centre is 12.497 E), no data
     // from pixel 114 (12.508 E) on
@@ -419,40 +314,73 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     let (status, _) = call_as_anyone(&app, get_json(&tile(8, 135, 92))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // The forecast grid
-    let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
-    state
-        .forecast
-        .set(source.grid(&region, &mut calls()).await.expect("grid"));
-    let (status, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
-    assert_eq!(status, StatusCode::OK);
-    let forecast: Value = serde_json::from_slice(&body).expect("json");
-    // The nearest point of the 0.15° grid on land (Garfagnana)
+    // The forecast of the cell holding a place: fetched when asked, then kept
+    let forecast = call_json(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
+    assert_eq!(asked.requests(), 1);
+    call_json(&app, get_json("/v1/forecast?lat=44.1&lon=10.31")).await;
+    assert_eq!(asked.requests(), 1, "the same cell, kept");
+    // Backward compatible: every field of before, with the same types
+    assert!(forecast["lon"].is_f64() && forecast["lat"].is_f64());
+    assert!(forecast["fetched_at"].is_string());
+    assert_eq!(forecast["stale"], false);
     assert_eq!(
-        (forecast["lon"].clone(), forecast["lat"].clone()),
-        (json!(10.35), json!(44.1))
+        forecast["data"]["attribution"],
+        "Weather data by Open-Meteo.com"
+    );
+    let first = &forecast["hours"][0];
+    assert!(first["time"].is_string());
+    assert!(first["precipitation_mm"].is_f64() && first["probability_pct"].is_f64());
+    assert!(first["storm"].is_boolean());
+    // And the new ones: status, horizon, the mountain variables
+    assert_eq!(forecast["status"], "ok");
+    assert_eq!(forecast["reason"], Value::Null);
+    assert_eq!(forecast["elevation_m"], 1000.0);
+    assert_eq!(first["temperature_c"], 5.0);
+    assert_eq!(first["gusts_kmh"], 40.0);
+    assert_eq!(first["freezing_level_m"], 1500.0);
+    let hours = forecast["hours"].as_array().expect("hours");
+    assert_eq!(
+        hours.last().map(|h| h["time"].clone()),
+        Some(forecast["until"].clone())
     );
     assert!(
-        forecast["hours"]
-            .as_array()
-            .is_some_and(|h| !h.is_empty() && h.len() <= 48)
+        hours.len() > 5 * 24,
+        "{} hours: five days and more",
+        hours.len()
+    );
+    // The cell's centre, at most 5 km from the place
+    let (lon, lat) = (
+        forecast["lon"].as_f64().expect("lon"),
+        forecast["lat"].as_f64().expect("lat"),
+    );
+    assert!(
+        (lon - 10.3).abs() < 0.05 && (lat - 44.1).abs() < 0.04,
+        "{lon} {lat}"
     );
     let (status, _) = call(&app, get_json("/v1/forecast?lat=45.5&lon=9.2")).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "Milan is outside the region");
+    let (status, _) = call(&app, get_json("/v1/forecast?lat=43.6&lon=9.5")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the sea has no cell");
 
     // A 4 km walk north from 10.3 E, 44.0 N, at 1.5 × DIN time, starting 25 minutes before the rain
     let points: Vec<[f64; 3]> = (0..51)
         .map(|i| [10.3, 44.0 + f64::from(i) * 0.00072, 600.0])
         .collect();
+    let before = asked.requests();
     let start = OffsetDateTime::from_unix_timestamp(rain_from() - 25 * 60).expect("time");
     let body_json = json!({
         "points": points,
         "start": start.format(&time::format_description::well_known::Rfc3339).expect("format"),
         "pace": 1.5,
     });
-    let (status, body) = call(&app, route_request(&body_json)).await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let rain: Value = serde_json::from_slice(&body).expect("json");
+    let rain = call_json(&app, post_json("/v1/route", &body_json)).await;
+    assert!(
+        asked.requests() <= before + 1,
+        "the route's cells in one request at most"
+    );
+    assert_eq!(rain["status"], "ok");
+    assert!(rain["fetched_at"].is_string() && rain["forecast_until"].is_string());
+    assert!(!rain["cells"].as_array().expect("cells").is_empty());
     assert_eq!(rain["duration_min"], 90);
     // The rain is reached after 25 minutes at 1.5 × 15 min/km (1.1 km): the 1.5 km sample is the first rainy one
     assert_eq!(rain["rain_likely_from"]["distance_m"], 1500.0);
@@ -482,9 +410,7 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     for day in alert_source.bulletins(&name).await.expect("bulletins") {
         state.alerts.set(day);
     }
-    let (status, body) = call(&app, route_request(&body_json)).await;
-    assert_eq!(status, StatusCode::OK);
-    let rain: Value = serde_json::from_slice(&body).expect("json");
+    let rain = call_json(&app, post_json("/v1/route", &body_json)).await;
     assert_eq!(rain["alerts_checked"], true);
     assert_eq!(
         rain["alerts"],
@@ -500,109 +426,9 @@ async fn radar_frames_forecast_and_rain_along_a_route() {
     );
     assert_eq!(rain["alerts_data"]["license"], "CC BY 4.0");
 
-    let request = Request::post("/v1/route")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({ "points": [[10.3, 44.0]], "start": "2026-08-01T10:00:00Z" }).to_string(),
-        ))
-        .expect("request");
-    let (status, _) = call(&app, request).await;
+    let one_point = json!({ "points": [[10.3, 44.0]], "start": "2026-08-01T10:00:00Z" });
+    let (status, _) = call(&app, post_json("/v1/route", &one_point)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn never_spends_more_than_the_daily_cap() {
-    // A fake Open-Meteo that counts the grid points it is asked for
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&asked);
-    let meteo = serve(Router::new().route(
-        "/v1/forecast",
-        get(move |query: Query<HashMap<String, String>>| {
-            let counter = Arc::clone(&counter);
-            async move {
-                counter.fetch_add(query.0["latitude"].split(',').count(), Ordering::SeqCst);
-                fake_forecast(query).await
-            }
-        }),
-    ))
-    .await;
-    let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
-    let region = Region::default();
-    let dir = std::env::temp_dir().join(format!(
-        "aret-weather-cap-{}",
-        OffsetDateTime::now_utc().unix_timestamp_nanos()
-    ));
-    let store = Store::try_new(&dir).expect("store");
-
-    // One grid fits a cap of 1.5 grids; a second doesn't, and nothing is sent for it
-    let cost = Grid::cost(&region);
-    let cost_usize = cost as usize;
-    let limit = cost * 3 / 2;
-    let mut calls = Calls::new(CallBudget::new(limit, &[]), Some(store.clone()));
-    source.grid(&region, &mut calls).await.expect("first grid");
-    assert_eq!(asked.load(Ordering::SeqCst), cost_usize);
-    let refused = source.grid(&region, &mut calls).await;
-    assert!(
-        matches!(
-            refused,
-            Err(ForecastError::OverBudget { needed, used, limit: refused_at })
-                if needed == cost && used == cost && refused_at == limit
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(
-        asked.load(Ordering::SeqCst),
-        cost_usize,
-        "nothing sent over the cap"
-    );
-
-    // A restart reads what was spent from disk: still refused
-    let spent = store.load_calls().await;
-    assert_eq!(spent.iter().map(|&(_, calls)| calls).sum::<u32>(), cost);
-    let mut after_restart = Calls::new(CallBudget::new(limit, &spent), Some(store));
-    assert!(source.grid(&region, &mut after_restart).await.is_err());
-    assert_eq!(asked.load(Ordering::SeqCst), cost_usize);
-    std::fs::remove_dir_all(&dir).expect("clean up");
-}
-
-#[tokio::test]
-async fn reports_open_meteo_asking_to_slow_down() {
-    let meteo = serve(Router::new().route(
-        "/v1/forecast",
-        get(|| async {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                [("retry-after", "120")],
-                "slow down",
-            )
-                .into_response()
-        }),
-    ))
-    .await;
-    let source = ForecastSource::try_new(&format!("http://{meteo}")).expect("client");
-    let mut calls = calls();
-    let error = source
-        .grid(&Region::default(), &mut calls)
-        .await
-        .expect_err("429");
-    assert!(
-        matches!(error, ForecastError::RateLimited(Some(wait)) if wait.as_secs() == 120),
-        "{error:?}"
-    );
-    // The first batch (at most 100 points) was counted although it failed, and the fetch stopped
-    let spent = Grid::cost(&Region::default()).min(100);
-    let now = OffsetDateTime::now_utc();
-    assert!(
-        calls
-            .room_at(10_000 - spent)
-            .is_some_and(|at| at <= OffsetDateTime::now_utc()),
-        "the rest still fits: only the first batch was spent"
-    );
-    assert!(
-        calls
-            .room_at(10_000 - spent + 1)
-            .is_some_and(|at| at > now + time::Duration::hours(23))
-    );
 }
 
 #[tokio::test]
@@ -614,9 +440,6 @@ async fn demo_mode_says_so_everywhere() {
         &region,
         radar::on_step(now),
     ));
-    state
-        .forecast
-        .set(aret_weather::demo::forecast_grid(&region, now));
     let app = app(state);
 
     let (_, body) = call(&app, get_json("/v1/radar")).await;
@@ -631,9 +454,25 @@ async fn demo_mode_says_so_everywhere() {
             .as_str()
             .is_some_and(|a| a.starts_with("DEMO"))
     );
-    let (_, body) = call(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
-    let forecast: Value = serde_json::from_slice(&body).expect("json");
+    let forecast = call_json(&app, get_json("/v1/forecast?lat=44.1&lon=10.3")).await;
     assert_eq!(forecast["data"]["license"], "none");
+    assert_eq!(forecast["status"], "ok");
+    assert!(forecast["hours"].as_array().is_some_and(|h| h.len() > 24));
+    // Planning works in the demo too, made up and saying so
+    let days = call_json(
+        &app,
+        post_json("/v1/route/days", &json!({ "points": common::climb() })),
+    )
+    .await;
+    assert_eq!(days["days"].as_array().map(Vec::len), Some(5));
+    assert!(
+        days["data"]["attribution"]
+            .as_str()
+            .is_some_and(|a| a.starts_with("DEMO"))
+    );
+    let tomorrow = &days["days"][1]["departures"][0];
+    assert_eq!(tomorrow["status"], "ok");
+    assert!(tomorrow["places"][1]["temperature_c"].is_f64());
 }
 
 /// The frame ids `/v1/radar` lists.
@@ -661,7 +500,10 @@ async fn the_first_look_fills_the_last_hour_and_a_restart_keeps_it() {
         OffsetDateTime::now_utc().unix_timestamp_nanos()
     ));
     let store = Store::try_new(&dir).expect("store");
-    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    let state = AppState::new(
+        region,
+        Arc::new(aret_weather::cache::ForecastCache::demo(region)),
+    );
     let source = RadarSource::try_new(&format!("http://{dpc}")).expect("client");
     let updates = tokio::spawn(radar::run_updates(
         source.clone(),
@@ -706,7 +548,10 @@ async fn the_first_look_fills_the_last_hour_and_a_restart_keeps_it() {
 
     // A restart (deploy): the saved frames are listed at once, before anything is fetched
     updates.abort();
-    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    let state = AppState::new(
+        region,
+        Arc::new(aret_weather::cache::ForecastCache::demo(region)),
+    );
     tokio::spawn(radar::run_updates(
         source,
         region,
@@ -734,7 +579,10 @@ async fn the_frame_list_never_waits_for_radar_dpc() {
     ))
     .await;
     let region = Region::default();
-    let state = AppState::new(region, aret_weather::forecast::DEFAULT_REFRESH);
+    let state = AppState::new(
+        region,
+        Arc::new(aret_weather::cache::ForecastCache::demo(region)),
+    );
     tokio::spawn(radar::run_updates(
         RadarSource::try_new(&format!("http://{dpc}")).expect("client"),
         region,

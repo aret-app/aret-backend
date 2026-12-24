@@ -156,36 +156,106 @@ pub struct RadarAnswer {
     pub data: Credit,
 }
 
-/// Rain expected in one hour at one place.
+/// Whether an answer has forecast data. Never read `unavailable` or `stale` as "no rain".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ForecastStatus {
+    /// Current data (fetched within the last 3 hours).
+    Ok,
+    /// Older data: Open-Meteo or our call limits didn't allow a refresh. Show its `fetched_at`.
+    Stale,
+    /// No data: see `reason`. Say the forecast is unavailable, never that it will stay dry.
+    Unavailable,
+}
+
+/// Why there is no forecast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    /// Our caps on Open-Meteo calls are reached: try again later.
+    Budget,
+    /// Open-Meteo failed or asked us to wait: try again later.
+    Provider,
+    /// The times asked are past the end of the forecast.
+    BeyondHorizon,
+}
+
+impl From<crate::cache::Unavailable> for UnavailableReason {
+    fn from(why: crate::cache::Unavailable) -> Self {
+        match why {
+            crate::cache::Unavailable::Budget => Self::Budget,
+            crate::cache::Unavailable::Provider => Self::Provider,
+        }
+    }
+}
+
+/// The weather expected in one hour at one forecast cell. Every value may be null (missing):
+/// missing never means zero.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ForecastHour {
     /// End of the hour (RFC 3339): the values cover the hour before it.
     #[serde(with = "time::serde::rfc3339")]
     pub time: OffsetDateTime,
-    /// Expected rain in that hour, mm.
+    /// Expected rain, showers and snow (water) in that hour, mm.
     pub precipitation_mm: Option<f64>,
     /// Chance of more than 0.1 mm in that hour, percent.
     pub probability_pct: Option<f64>,
     /// A thunderstorm is forecast (WMO weather codes 95–99).
     pub storm: bool,
+    /// WMO weather code.
+    pub weather_code: Option<u8>,
+    /// Air temperature at 2 m at the cell's `elevation_m`, °C (not corrected to any place).
+    pub temperature_c: Option<f64>,
+    /// Wind at 10 m, km/h.
+    pub wind_kmh: Option<f64>,
+    /// Gusts at 10 m, km/h.
+    pub gusts_kmh: Option<f64>,
+    /// Altitude of the 0 °C level, metres above sea level.
+    pub freezing_level_m: Option<f64>,
+    /// Cloud cover, percent.
+    pub cloud_cover_pct: Option<f64>,
+    /// Visibility, metres.
+    pub visibility_m: Option<f64>,
+    /// Snowfall in that hour, cm.
+    pub snowfall_cm: Option<f64>,
 }
 
 /// `GET /v1/forecast`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ForecastAnswer {
-    /// Longitude of the forecast grid point used (0.15° grid, about 15 km, land points only).
+    /// Longitude of the centre of the forecast cell used (about 7 km across; the place is at most
+    /// 5 km from it).
     pub lon: f64,
-    /// Latitude of the forecast grid point used.
+    /// Latitude of the cell's centre.
     pub lat: f64,
-    /// From the current hour on.
+    /// From the current hour to the end of the forecast (about 5 to 6 days); empty when
+    /// `status` is `unavailable`.
     pub hours: Vec<ForecastHour>,
-    /// When weather-svc fetched the forecast (RFC 3339).
-    #[serde(with = "time::serde::rfc3339")]
-    pub fetched_at: OffsetDateTime,
-    /// True when the forecast is older than two refresh intervals (12 hours by default).
+    /// `ok`, `stale` or `unavailable` (then `hours` is empty: say so, never "no rain").
+    pub status: ForecastStatus,
+    /// Why it is `unavailable`.
+    pub reason: Option<UnavailableReason>,
+    /// When weather-svc fetched the forecast (RFC 3339); null when unavailable.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub fetched_at: Option<OffsetDateTime>,
+    /// End of the last hour forecast (RFC 3339): nothing is served past it.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub until: Option<OffsetDateTime>,
+    /// Elevation the temperatures are for (the cell's centre), metres.
+    pub elevation_m: Option<f64>,
+    /// True when `status` is `stale`: older than 3 hours.
     pub stale: bool,
     /// Source credit.
     pub data: Credit,
+}
+
+/// A forecast cell's centre: `GET /v1/forecast` there returns that cell.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, ToSchema)]
+pub struct CellCentre {
+    /// Longitude.
+    pub lon: f64,
+    /// Latitude.
+    pub lat: f64,
 }
 
 /// Body of `POST /v1/route`.
@@ -253,11 +323,22 @@ pub struct RouteRainAnswer {
     pub storm_risk_from: Option<RouteMoment>,
     /// Arrivals past the end of the forecast have no values.
     pub beyond_forecast: bool,
-    /// When weather-svc fetched the forecast (RFC 3339).
-    #[serde(with = "time::serde::rfc3339")]
-    pub fetched_at: OffsetDateTime,
-    /// True when the forecast is older than two refresh intervals (12 hours by default).
+    /// `ok` or `stale` when samples have values (some may still be missing: `beyond_forecast`),
+    /// `unavailable` when none has: say so, never "no rain".
+    pub status: ForecastStatus,
+    /// Why it is `unavailable`, or why some samples have no values.
+    pub reason: Option<UnavailableReason>,
+    /// When weather-svc fetched the oldest forecast used (RFC 3339); null when none.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub fetched_at: Option<OffsetDateTime>,
+    /// End of the forecast for the route (the earliest of its cells', RFC 3339).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub forecast_until: Option<OffsetDateTime>,
+    /// True when a forecast used is older than 3 hours (`status` is `stale`).
     pub stale: bool,
+    /// The forecast cells the route crosses: `GET /v1/forecast` at each gives the hours for
+    /// working the answer out again on the phone, for the nearest cell to each point.
+    pub cells: Vec<CellCentre>,
     /// Source credit.
     pub data: Credit,
     /// Protezione Civile alerts (yellow or higher) on the zones the route crosses or passes within
@@ -267,5 +348,142 @@ pub struct RouteRainAnswer {
     /// yet): the absence of alerts says nothing, so say the alerts aren't known yet.
     pub alerts_checked: bool,
     /// Credit for the alerts.
+    pub alerts_data: Credit,
+}
+
+/// Body of `POST /v1/route/days`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct RouteDaysRequest {
+    /// The route as `[lon, lat]` or `[lon, lat, ele]` points in walking order (e.g. a tour's
+    /// profile samples). With elevations, walking times follow DIN 33466 and temperatures are
+    /// corrected to each place's elevation.
+    #[schema(value_type = Vec<Vec<f64>>)]
+    pub points: Vec<Vec<f64>>,
+    /// The route's DIN 33466 walking time in minutes (its card's `duration_min`).
+    #[serde(default)]
+    pub walking_min: Option<u32>,
+    /// The route's length in metres (its card's `length_m`).
+    #[serde(default)]
+    pub length_m: Option<f64>,
+}
+
+/// One of the places whose conditions are given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceKind {
+    /// The start.
+    Start,
+    /// The highest point (only when the points have elevations).
+    HighPoint,
+    /// The end (the finish, or back at the start on a loop).
+    End,
+}
+
+/// The forecast at one place of the route when the hiker gets there. Values are the cell's
+/// (about 7 km, at most 5 km away), except the temperature, corrected to the place's elevation.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RoutePlace {
+    /// Which place.
+    pub place: PlaceKind,
+    /// Distance from the start, metres.
+    pub distance_m: f64,
+    /// The place's elevation, metres.
+    pub elevation_m: Option<f64>,
+    /// Expected arrival (RFC 3339).
+    #[serde(with = "time::serde::rfc3339")]
+    pub arrival: OffsetDateTime,
+    /// Expected rain, showers and snow (water) in the hour of arrival, mm.
+    pub precipitation_mm: Option<f64>,
+    /// Chance of more than 0.1 mm in that hour, percent.
+    pub probability_pct: Option<f64>,
+    /// A thunderstorm is forecast for that hour.
+    pub storm: bool,
+    /// WMO weather code.
+    pub weather_code: Option<u8>,
+    /// Air temperature, °C, moved from the cell's elevation to the place's with the standard
+    /// lapse rate (0.65 °C per 100 m): an estimate, not a forecast for the summit.
+    pub temperature_c: Option<f64>,
+    /// Wind at 10 m in the cell, km/h (ridges can be much windier).
+    pub wind_kmh: Option<f64>,
+    /// Gusts at 10 m in the cell, km/h.
+    pub gusts_kmh: Option<f64>,
+    /// Cloud cover in the cell, percent.
+    pub cloud_cover_pct: Option<f64>,
+    /// Visibility in the cell, metres.
+    pub visibility_m: Option<f64>,
+    /// Altitude of the 0 °C level, metres: compare with `elevation_m`.
+    pub freezing_level_m: Option<f64>,
+    /// Snowfall in that hour, cm.
+    pub snowfall_cm: Option<f64>,
+    /// Elevation of the cell's forecast, metres: the temperature was corrected from it.
+    pub forecast_elevation_m: Option<f64>,
+}
+
+/// One departure time on one day.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RouteDeparture {
+    /// Setting off (RFC 3339).
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    /// Arriving at the end at the CAI pace (RFC 3339).
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    /// `ok` or `stale` when samples have values, `unavailable` when none has.
+    pub status: ForecastStatus,
+    /// Why it is `unavailable`, or why `covered` is false.
+    pub reason: Option<UnavailableReason>,
+    /// Every sample of the walk has a forecast: only then compare it with others.
+    pub covered: bool,
+    /// First point where rain is likely (a chance of 50 % or more), if any. Absent does **not**
+    /// mean dry.
+    pub rain_likely_from: Option<RouteMoment>,
+    /// First point where a thunderstorm is forecast, if any.
+    pub storm_risk_from: Option<RouteMoment>,
+    /// Highest chance of rain over the samples that have one, percent.
+    pub max_probability_pct: Option<f64>,
+    /// Most rain in an hour over the samples that have it, mm.
+    pub max_precipitation_mm: Option<f64>,
+    /// Conditions at the start, the high point and the end.
+    pub places: Vec<RoutePlace>,
+}
+
+/// One day of `POST /v1/route/days`.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RouteDay {
+    /// The day, in Italy (`YYYY-MM-DD`).
+    pub date: String,
+    /// Every 30 minutes from 06:00 to 14:00 Italian time (today: only those still ahead).
+    pub departures: Vec<RouteDeparture>,
+    /// Protezione Civile alerts (yellow or higher) on the zones the route crosses or passes
+    /// within 5 km of, that day. An empty list never means safe weather.
+    pub alerts: Vec<RouteAlert>,
+    /// Whether a bulletin covers that day (today and tomorrow at most). False: alerts unknown.
+    pub alerts_checked: bool,
+}
+
+/// `POST /v1/route/days`: the route for each departure of today and the next four days.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct RouteDaysAnswer {
+    /// Today and the next four days, in Italy.
+    pub days: Vec<RouteDay>,
+    /// Walking time at the standard CAI pace, minutes.
+    pub duration_min: u32,
+    /// `ok`, `stale` (some cell older than 3 hours) or `unavailable` (no departure has data).
+    pub status: ForecastStatus,
+    /// Why it is `unavailable`, or why some cells have no forecast.
+    pub reason: Option<UnavailableReason>,
+    /// When weather-svc fetched the oldest forecast used (RFC 3339).
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub fetched_at: Option<OffsetDateTime>,
+    /// End of the forecast for the route (RFC 3339): departures later have no values.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub forecast_until: Option<OffsetDateTime>,
+    /// True when a forecast used is older than 3 hours.
+    pub stale: bool,
+    /// The forecast cells the route crosses.
+    pub cells: Vec<CellCentre>,
+    /// Forecast credit.
+    pub data: Credit,
+    /// Alerts credit.
     pub alerts_data: Credit,
 }

@@ -105,7 +105,9 @@ mod tests {
             "/api/weather/v1/radar",
             "/api/weather/v1/radar/{frame}/{z}/{x}/{y}",
             "/api/weather/v1/forecast",
+            "/api/weather/v1/forecast/usage",
             "/api/weather/v1/route",
+            "/api/weather/v1/route/days",
             "/api/places/v1/plan",
             "/api/places/v1/plan/gpx",
         ] {
