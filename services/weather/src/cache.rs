@@ -14,6 +14,8 @@
 //!   memory and disk, and every cell drops the hours already past.
 //! - **When a limit is reached** or Open-Meteo fails: no request; the cells kept are served, older
 //!   than [`FRESH`] counts as stale; with none, the answer says the forecast is unavailable.
+//! - **Per user:** the new cells a hiker's requests make us fetch count against their own daily
+//!   cap ([`crate::budget`]); cells read from the cache and the background refresh never do.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -146,41 +148,78 @@ impl ForecastCache {
         self.state().cells.insert(forecast.cell, Arc::new(forecast));
     }
 
-    /// The forecasts of `cells` for a request at `now`: kept ones if current, the others fetched
-    /// in one go (or awaited, when already being fetched). Whatever can't be fetched is served as
-    /// kept, however old, or reported missing.
-    pub async fn get(self: &Arc<Self>, cells: &[Cell], now: OffsetDateTime) -> Forecasts {
+    /// The forecasts of `cells` for a request at `now` by `user` (None: not charged to anyone):
+    /// kept ones if current, the others fetched in one go (or awaited, when already being
+    /// fetched). New cells count against the user's daily cap ([`crate::budget`]); beyond it, and
+    /// whatever can't be fetched, is served as kept, however old, or reported missing.
+    pub async fn get(
+        self: &Arc<Self>,
+        cells: &[Cell],
+        now: OffsetDateTime,
+        user: Option<&str>,
+    ) -> Forecasts {
         let wanted: BTreeSet<Cell> = cells.iter().copied().collect();
-        let (sender, receiver) = watch::channel(None);
         let mut waits: Vec<Done> = Vec::new();
-        let mut fetch: Vec<Cell> = Vec::new();
+        let mut need: Vec<Cell> = Vec::new();
         {
             let mut state = self.state();
             for &cell in &wanted {
-                state.asked.insert(cell, now.unix_timestamp());
                 if state
                     .cells
                     .get(&cell)
                     .is_some_and(|forecast| !is_stale(forecast, now))
                 {
+                    state.asked.insert(cell, now.unix_timestamp());
                     continue;
                 }
-                // A fetch that died (its sender dropped) is no longer in flight
-                if let Some(done) = state.inflight.get(&cell)
-                    && done.has_changed().is_ok()
-                {
-                    waits.push(done.clone());
+                match in_flight(&state, cell) {
+                    Some(done) => {
+                        state.asked.insert(cell, now.unix_timestamp());
+                        waits.push(done);
+                    }
+                    None => need.push(cell),
+                }
+            }
+        }
+        // The user pays for the new cells only, as many as their cap allows
+        let allowed = match user {
+            Some(user) if !need.is_empty() && !matches!(self.source, Source::Demo(_)) => {
+                self.calls
+                    .lock()
+                    .await
+                    .charge_user(user, need.len() as u32)
+                    .await as usize
+            }
+            _ => need.len(),
+        };
+        let mut reason = (allowed < need.len()).then_some(Unavailable::Budget);
+        let (sender, receiver) = watch::channel(None);
+        let mut fetch: Vec<Cell> = Vec::new();
+        let mut unused = 0;
+        {
+            let mut state = self.state();
+            // Only cells within the user's cap turn hot: the refresh must not fetch the others
+            for &cell in need.iter().take(allowed) {
+                state.asked.insert(cell, now.unix_timestamp());
+                // Someone else started it meanwhile: wait for theirs
+                if let Some(done) = in_flight(&state, cell) {
+                    waits.push(done);
+                    unused += 1;
                     continue;
                 }
                 fetch.push(cell);
                 state.inflight.insert(cell, receiver.clone());
             }
         }
+        if let Some(user) = user
+            && unused > 0
+        {
+            self.calls.lock().await.refund_user(user, unused).await;
+        }
         if !fetch.is_empty() {
-            self.spawn_fetch(fetch, Purpose::Hiker, sender);
+            self.spawn_fetch(fetch, Purpose::Hiker, user.map(str::to_owned), sender);
             waits.push(receiver);
         }
-        let mut reason = None;
         for mut done in waits {
             if let Err(why) = wait(&mut done).await {
                 reason.get_or_insert(why);
@@ -198,16 +237,28 @@ impl ForecastCache {
     }
 
     /// Fetches `cells` in a task of its own, so a request that goes away never leaves the others
-    /// waiting; `done` tells them the outcome once the cells are kept.
+    /// waiting; `done` tells them the outcome once the cells are kept. Cells never sent are given
+    /// back to `user`.
     fn spawn_fetch(
         self: &Arc<Self>,
         cells: Vec<Cell>,
         purpose: Purpose,
+        user: Option<String>,
         done: watch::Sender<Option<Result<(), Unavailable>>>,
     ) {
         let cache = Arc::clone(self);
         tokio::spawn(async move {
-            let result = cache.fetch(&cells, purpose).await;
+            let (result, unsent) = cache.fetch(&cells, purpose).await;
+            if let Some(user) = &user
+                && unsent > 0
+            {
+                cache
+                    .calls
+                    .lock()
+                    .await
+                    .refund_user(user, unsent as u32)
+                    .await;
+            }
             {
                 let mut state = cache.state();
                 for cell in &cells {
@@ -218,7 +269,8 @@ impl ForecastCache {
         });
     }
 
-    async fn fetch(&self, cells: &[Cell], purpose: Purpose) -> Result<(), Unavailable> {
+    /// Fetches `cells`; returns the outcome and how many cells were never sent.
+    async fn fetch(&self, cells: &[Cell], purpose: Purpose) -> (Result<(), Unavailable>, usize) {
         let source = match &self.source {
             Source::OpenMeteo(source) => source,
             Source::Demo(region) => {
@@ -226,10 +278,11 @@ impl ForecastCache {
                 for &cell in cells {
                     self.insert(crate::demo::cell_forecast(region, cell, now));
                 }
-                return Ok(());
+                return (Ok(()), 0);
             }
         };
-        for batch in cells.chunks(BATCH) {
+        for (index, batch) in cells.chunks(BATCH).enumerate() {
+            let unsent = cells.len() - index * BATCH;
             let spent = self
                 .calls
                 .lock()
@@ -238,10 +291,11 @@ impl ForecastCache {
                 .await;
             if let Err(refusal) = spent {
                 tracing::warn!(%refusal, cells = batch.len(), ?purpose, "forecast fetch not sent");
-                return Err(match refusal {
+                let why = match refusal {
                     Refusal::Paused(_) => Unavailable::Provider,
                     Refusal::Day | Refusal::Hour | Refusal::Minute(_) => Unavailable::Budget,
-                });
+                };
+                return (Err(why), unsent);
             }
             match source.fetch(batch).await {
                 Ok(forecasts) => {
@@ -267,11 +321,11 @@ impl ForecastCache {
                         .await
                         .pause_until(OffsetDateTime::now_utc() + pause)
                         .await;
-                    return Err(Unavailable::Provider);
+                    return (Err(Unavailable::Provider), unsent - batch.len());
                 }
             }
         }
-        Ok(())
+        (Ok(()), 0)
     }
 
     /// One pass of the background refresh at `now`: drops cold cells and past hours, then fetches
@@ -361,7 +415,7 @@ impl ForecastCache {
         }
         let count = fetch.len();
         if count > 0 {
-            self.spawn_fetch(fetch, Purpose::Refresh, sender);
+            self.spawn_fetch(fetch, Purpose::Refresh, None, sender);
             if let Err(why) = wait(&mut receiver.clone()).await {
                 tracing::warn!(?why, "forecast refresh stopped");
             }
@@ -407,6 +461,15 @@ pub struct CacheUsage {
     pub cells: usize,
     /// Cells asked for in the last 48 hours.
     pub hot: usize,
+}
+
+/// The fetch under way for `cell`, if any (one whose task died doesn't count).
+fn in_flight(state: &State, cell: Cell) -> Option<Done> {
+    state
+        .inflight
+        .get(&cell)
+        .filter(|done| done.has_changed().is_ok())
+        .cloned()
 }
 
 /// Waits for a fetch's outcome; a fetch that died counts as Open-Meteo failing.

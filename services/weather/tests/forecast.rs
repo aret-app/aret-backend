@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aret_weather::AppState;
-use aret_weather::budget::{CallBudget, Calls};
+use aret_weather::budget::{CallBudget, Calls, Ledger};
 use aret_weather::cache::{ForecastCache, Source, Unavailable};
 use aret_weather::forecast::{CellForecast, ForecastSource, Hour};
 use aret_weather::region::Region;
@@ -45,17 +45,17 @@ async fn fetches_only_missing_or_stale_cells_in_one_request() {
     let now = OffsetDateTime::now_utc();
 
     // Three new cells: one request with the three
-    let got = cache.get(&cells[..3], now).await;
+    let got = cache.get(&cells[..3], now, None).await;
     assert_eq!((asked.requests(), asked.locations()), (1, 3));
     assert_eq!((got.cells.len(), got.missing), (3, None));
 
     // The same three and a fourth: only the fourth is fetched
-    cache.get(&cells[..4], now).await;
+    cache.get(&cells[..4], now, None).await;
     assert_eq!((asked.requests(), asked.locations()), (2, 4));
 
     // A cell kept from 4 hours ago is outdated (3 hours): fetched again with the new fifth
     cache.insert(kept(cells[0], 4));
-    let got = cache.get(&[cells[0], cells[1], cells[4]], now).await;
+    let got = cache.get(&[cells[0], cells[1], cells[4]], now, None).await;
     assert_eq!((asked.requests(), asked.locations()), (3, 6));
     assert!(
         got.cells
@@ -71,9 +71,9 @@ async fn concurrent_requests_share_one_fetch() {
     let cells = land_cells(3);
     let now = OffsetDateTime::now_utc();
     let (a, b, c) = tokio::join!(
-        cache.get(&cells, now),
-        cache.get(&cells, now),
-        cache.get(&cells[1..], now)
+        cache.get(&cells, now, None),
+        cache.get(&cells, now, None),
+        cache.get(&cells[1..], now, None)
     );
     assert_eq!(asked.requests(), 1, "one fetch for all three requests");
     assert_eq!(asked.locations(), 3);
@@ -88,7 +88,7 @@ async fn cells_and_calls_survive_a_restart() {
     let cells = land_cells(2);
     let now = OffsetDateTime::now_utc();
     let first = cache(&meteo, 9_000, Some(store.clone()));
-    first.get(&cells, now).await;
+    first.get(&cells, now, None).await;
     first.refresh_hot(now).await; // saves the asked times
     assert_eq!(asked.requests(), 1);
 
@@ -100,7 +100,7 @@ async fn cells_and_calls_survive_a_restart() {
         Some(store),
     ));
     after.load().await;
-    let got = after.get(&cells, now).await;
+    let got = after.get(&cells, now, None).await;
     assert_eq!(got.cells.len(), 2);
     assert_eq!(asked.requests(), 1);
     let usage = after.usage().await;
@@ -123,8 +123,10 @@ async fn refreshes_hot_cells_and_drops_cold_ones() {
     };
     let now = OffsetDateTime::now_utc();
     // One asked now, one asked 47 hours ago (by the clock of the request)
-    cache.get(&[hot], now).await;
-    cache.get(&[cold], now - time::Duration::hours(47)).await;
+    cache.get(&[hot], now, None).await;
+    cache
+        .get(&[cold], now - time::Duration::hours(47), None)
+        .await;
     assert_eq!(asked.requests(), 2);
 
     // Not yet due: nothing fetched
@@ -158,7 +160,7 @@ async fn under_cap_pressure_refreshes_the_hottest_and_serves_stale() {
     let now = OffsetDateTime::now_utc();
     for (i, &cell) in cells[..5].iter().enumerate() {
         cache
-            .get(&[cell], now + time::Duration::seconds(i as i64))
+            .get(&[cell], now + time::Duration::seconds(i as i64), None)
             .await;
     }
     assert_eq!(asked.locations(), 5);
@@ -190,13 +192,13 @@ async fn under_cap_pressure_refreshes_the_hottest_and_serves_stale() {
     // Over the daily cap: no request. A kept cell is served stale, with its time; none: unavailable
     let state = AppState::new(Region::default(), Arc::clone(&cache));
     let app = app(state);
-    cache.get(&cells[5..], now).await; // 8 of 10
+    cache.get(&cells[5..], now, None).await; // 8 of 10
     let big = land_cells(10);
-    let got = cache.get(&big[6..], now).await; // 4 more don't fit
+    let got = cache.get(&big[6..], now, None).await; // 4 more don't fit
     assert_eq!(got.missing, Some(Unavailable::Budget));
     assert_eq!(asked.locations(), 8, "nothing sent over the cap");
     assert_eq!(
-        cache.get(&big[6..8], now).await.missing,
+        cache.get(&big[6..8], now, None).await.missing,
         None,
         "2 still fit: 10 of 10"
     );
@@ -245,11 +247,11 @@ async fn a_429_pauses_every_request() {
     let cache = cache(&format!("http://{meteo}"), 9_000, Some(store.clone()));
     let cells = land_cells(2);
     let now = OffsetDateTime::now_utc();
-    let got = cache.get(&cells[..1], now).await;
+    let got = cache.get(&cells[..1], now, None).await;
     assert_eq!(got.missing, Some(Unavailable::Provider));
     assert_eq!(asked.requests(), 1);
     // Paused for Retry-After: no request at all, for any cell, and it is on disk for a restart
-    let got = cache.get(&cells, now).await;
+    let got = cache.get(&cells, now, None).await;
     assert_eq!(got.missing, Some(Unavailable::Provider));
     assert_eq!(asked.requests(), 1);
     assert_eq!(cache.refresh_hot(now).await, 0);
@@ -272,10 +274,10 @@ async fn the_daily_cap_stops_requests_at_the_boundary() {
     let cache = cache(&meteo, 3, None);
     let cells = land_cells(4);
     let now = OffsetDateTime::now_utc();
-    assert_eq!(cache.get(&cells[..3], now).await.missing, None);
+    assert_eq!(cache.get(&cells[..3], now, None).await.missing, None);
     assert_eq!(asked.locations(), 3, "exactly the cap");
     assert_eq!(
-        cache.get(&cells, now).await.missing,
+        cache.get(&cells, now, None).await.missing,
         Some(Unavailable::Budget)
     );
     assert_eq!(asked.locations(), 3, "one more is refused before sending");
@@ -284,11 +286,17 @@ async fn the_daily_cap_stops_requests_at_the_boundary() {
 #[tokio::test]
 async fn plans_five_days_of_departures_in_one_request() {
     let (meteo, asked) = fake_meteo(6 * 24, Duration::ZERO).await;
-    let state = AppState::new(Region::default(), cache(&meteo, 9_000, None));
+    let cells_cache = cache(&meteo, 9_000, None);
+    let state = AppState::new(Region::default(), Arc::clone(&cells_cache));
     let app = app(state);
     let body = json!({ "points": common::climb(), "walking_min": 240, "length_m": 4200.0 });
     let plan = call_json(&app, post_json("/v1/route/days", &body)).await;
     assert_eq!(asked.requests(), 1, "the route's cells in one request");
+    let usage = cells_cache.usage().await;
+    assert_eq!(
+        usage.calls.users, 1,
+        "the new cells are charged to the hiker who asked"
+    );
     let cells = plan["cells"].as_array().expect("cells").len();
     assert_eq!(asked.locations(), cells);
 
@@ -370,4 +378,63 @@ async fn never_makes_up_values_past_the_horizon() {
     let forecast = call_json(&app, get_json(&format!("/v1/forecast?lat={lat}&lon={lon}"))).await;
     let hours = forecast["hours"].as_array().expect("hours");
     assert_eq!(hours.last().map(|h| h["time"].clone()), Some(json!(until)));
+}
+
+#[tokio::test]
+async fn each_user_has_a_daily_cap_on_new_cells() {
+    let (meteo, asked) = fake_meteo(48, Duration::ZERO).await;
+    // 3 new cells a day per user
+    let cache = Arc::new(ForecastCache::new(
+        Source::OpenMeteo(ForecastSource::try_new(&meteo).expect("client")),
+        Calls::new(
+            CallBudget::new(9_000, &Ledger::default()).with_user_limit(3),
+            None,
+        ),
+        None,
+    ));
+    let cells = land_cells(6);
+    let now = OffsetDateTime::now_utc();
+    let alice = Some("alice");
+
+    // Under the cap, then exactly at it
+    assert_eq!(cache.get(&cells[..2], now, alice).await.missing, None);
+    assert_eq!(cache.get(&cells[2..3], now, alice).await.missing, None);
+    assert_eq!(asked.locations(), 3);
+    // Reads from the cache never count
+    assert_eq!(cache.get(&cells[..3], now, alice).await.cells.len(), 3);
+    assert_eq!(asked.locations(), 3);
+
+    // Over it, no cache: nothing fetched, unavailable for budget
+    let over = cache.get(&cells[3..4], now, alice).await;
+    assert_eq!(over.missing, Some(Unavailable::Budget));
+    assert!(over.cells.is_empty());
+    assert_eq!(asked.locations(), 3);
+    // Over it, with an outdated copy: served as kept, not fetched
+    cache.insert(kept(cells[0], 4));
+    let stale = cache.get(&cells[..1], now, alice).await;
+    assert_eq!(stale.missing, None);
+    assert!(stale.cells[&cells[0]].fetched_at < now - time::Duration::hours(3));
+    assert_eq!(asked.locations(), 3);
+    // Another user is unaffected. A route past their own cap: what fits is fetched, the rest is
+    // missing for budget
+    let extra = land_cells(7)[6];
+    let bob = cache
+        .get(&[cells[3], cells[4], cells[5], extra], now, Some("bob"))
+        .await;
+    assert_eq!(asked.locations(), 6, "bob's 3 new cells");
+    assert_eq!(bob.cells.len(), 3);
+    assert_eq!(bob.missing, Some(Unavailable::Budget));
+
+    // Cells already cached are free for anyone; the background refresh is charged to nobody
+    let carol = cache.get(&cells[3..4], now, Some("carol")).await;
+    assert_eq!(carol.cells.len(), 1, "already cached by bob: free");
+    assert!(cache.refresh_hot(now + time::Duration::minutes(175)).await > 0);
+    let usage = cache.usage().await;
+    assert_eq!(usage.calls.users, 2, "alice and bob; carol fetched nothing");
+    assert_eq!(usage.calls.user_limit, 3);
+    assert_eq!(
+        cache.get(&[extra], now, alice).await.missing,
+        Some(Unavailable::Budget),
+        "alice is still over her cap after the refresh"
+    );
 }

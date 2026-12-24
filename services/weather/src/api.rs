@@ -1,11 +1,12 @@
 //! The weather API handlers. Public, no login; every answer carries its source's credit.
 
+use aret_auth::AuthenticatedUser;
 use aret_common::error::{ApiError, ProblemDetails};
-use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::Deserialize;
 use time::OffsetDateTime;
 use utoipa::IntoParams;
@@ -122,6 +123,7 @@ pub struct ForecastQuery {
     ))]
 pub async fn forecast(
     State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
     Query(query): Query<ForecastQuery>,
 ) -> Result<Json<ForecastAnswer>, ApiError> {
     let cell = Cell::containing(query.lon, query.lat);
@@ -129,7 +131,7 @@ pub async fn forecast(
         return Err(ApiError::not_found("outside the area with weather data"));
     }
     let now = OffsetDateTime::now_utc();
-    let forecasts = state.forecast.get(&[cell], now).await;
+    let forecasts = state.forecast.get(&[cell], now, Some(&user.id)).await;
     let (lon, lat) = cell.centre();
     let found = forecasts.cells.get(&cell);
     let hours: Vec<ForecastHour> = found.map_or_else(Vec::new, |forecast| {
@@ -285,6 +287,7 @@ fn checked_route(
     ))]
 pub async fn route_rain(
     State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
     Json(request): Json<RouteRainRequest>,
 ) -> Result<Json<RouteRainAnswer>, ApiError> {
     let route = checked_route(
@@ -301,7 +304,7 @@ pub async fn route_rain(
         ));
     }
     let cells = route.cells(&state.region);
-    let forecasts = state.forecast.get(&cells, now).await;
+    let forecasts = state.forecast.get(&cells, now, Some(&user.id)).await;
     let samples = route.samples(request.start, &forecasts);
     let (fetched_at, forecast_until) = fetched_and_until(&forecasts);
     let (any, all) = coverage(&samples);
@@ -351,12 +354,13 @@ pub async fn route_rain(
     ))]
 pub async fn route_days(
     State(state): State<AppState>,
+    Extension(user): Extension<AuthenticatedUser>,
     Json(request): Json<RouteDaysRequest>,
 ) -> Result<Json<RouteDaysAnswer>, ApiError> {
     let route = checked_route(&request.points, 1.0, request.walking_min, request.length_m)?;
     let now = OffsetDateTime::now_utc();
     let cells = route.cells(&state.region);
-    let forecasts = state.forecast.get(&cells, now).await;
+    let forecasts = state.forecast.get(&cells, now, Some(&user.id)).await;
     let today = crate::alerts::italian_date(now);
     let mut days = Vec::new();
     let mut any_values = false;

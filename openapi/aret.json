@@ -4536,7 +4536,9 @@
           "hour",
           "hour_limit",
           "minute",
-          "minute_limit"
+          "minute_limit",
+          "users",
+          "user_limit"
         ],
         "properties": {
           "day": {
@@ -4588,6 +4590,17 @@
             ],
             "format": "int64",
             "description": "Open-Meteo asked us to wait until then (unix seconds)."
+          },
+          "users": {
+            "type": "integer",
+            "description": "Users who made us fetch cells in the last 24 hours.",
+            "minimum": 0
+          },
+          "user_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "New cells one user may make us fetch in any 24 hours.",
+            "minimum": 0
           }
         }
       }

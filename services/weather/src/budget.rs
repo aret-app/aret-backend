@@ -7,8 +7,14 @@
 //! remembers what it spent. A 429 from Open-Meteo pauses every request until its `Retry-After`,
 //! also kept on disk. The background refresh of hot cells may use only [`REFRESH_SHARE_PCT`] of the
 //! day, so hikers' own requests always have room.
+//!
+//! **Per user**, the new cells a user's requests make us fetch are counted too, at most
+//! [`DEFAULT_USER_DAILY_CELLS`] in any 24 hours (`WEATHER_USER_DAILY_CELLS`), so one account can't
+//! use up everyone's budget. Cells read from the cache, and the background refresh, are never
+//! charged. Only the user's id, the counts and their times are kept, and a user idle for 24 hours
+//! is forgotten.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -27,6 +33,10 @@ pub const HOURLY_CALLS: u32 = 4_500;
 pub const MINUTE_CALLS: u32 = 500;
 /// Share of the daily cap the background refresh may use, percent: the rest is kept for hikers.
 pub const REFRESH_SHARE_PCT: u32 = 70;
+/// Environment variable: most new cells one user's requests may fetch in any 24 hours.
+pub const USER_DAILY_CELLS_ENV: &str = "WEATHER_USER_DAILY_CELLS";
+/// Default per-user cap: some 60 new routes a day.
+pub const DEFAULT_USER_DAILY_CELLS: u32 = 300;
 const DAY: i64 = 24 * 60 * 60;
 const HOUR: i64 = 60 * 60;
 const MINUTE: i64 = 60;
@@ -65,6 +75,9 @@ pub struct Ledger {
     pub spent: Vec<(i64, u32)>,
     /// No request before this time (unix seconds), after a 429.
     pub paused_until: Option<i64>,
+    /// Per user id: `(unix seconds, cells)` the user made us fetch in the last 24 hours.
+    #[serde(default)]
+    pub users: BTreeMap<String, Vec<(i64, u32)>>,
 }
 
 /// Calls spent and the limits, for logs and `GET /v1/forecast/usage`.
@@ -86,14 +99,21 @@ pub struct Usage {
     pub minute_limit: u32,
     /// Open-Meteo asked us to wait until then (unix seconds).
     pub paused_until: Option<i64>,
+    /// Users who made us fetch cells in the last 24 hours.
+    pub users: usize,
+    /// New cells one user may make us fetch in any 24 hours.
+    pub user_limit: u32,
 }
 
-/// Calls spent over the last 24 hours, against the three caps.
+/// Calls spent over the last 24 hours, against the three caps, and the cells each user made us
+/// fetch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallBudget {
     daily: u32,
     spent: VecDeque<(i64, u32)>,
     paused_until: Option<i64>,
+    user_daily: u32,
+    users: HashMap<String, VecDeque<(i64, u32)>>,
 }
 
 impl CallBudget {
@@ -106,6 +126,67 @@ impl CallBudget {
             daily: daily.min(MAX_DAILY_CALLS),
             spent: spent.into(),
             paused_until: saved.paused_until,
+            user_daily: DEFAULT_USER_DAILY_CELLS,
+            users: saved
+                .users
+                .iter()
+                .map(|(user, spent)| (user.clone(), spent.iter().copied().collect()))
+                .collect(),
+        }
+    }
+
+    /// The same, with at most `cells` new cells per user in any 24 hours.
+    pub fn with_user_limit(mut self, cells: u32) -> Self {
+        self.user_daily = cells;
+        self
+    }
+
+    /// Forgets what users spent more than 24 hours before `now`, and users with nothing left.
+    fn forget_idle_users(&mut self, now: i64) {
+        self.users.retain(|_, spent| {
+            while spent.front().is_some_and(|&(at, _)| at <= now - DAY) {
+                spent.pop_front();
+            }
+            !spent.is_empty()
+        });
+    }
+
+    /// Charges `user` for up to `cells` new cells at `now`: as many as their 24-hour cap still
+    /// allows, which it returns.
+    pub fn charge_user(&mut self, user: &str, cells: u32, now: OffsetDateTime) -> u32 {
+        let now = now.unix_timestamp();
+        self.forget_idle_users(now);
+        let used: u32 = self
+            .users
+            .get(user)
+            .map_or(0, |spent| spent.iter().map(|&(_, n)| n).sum());
+        let allowed = cells.min(self.user_daily.saturating_sub(used));
+        if allowed > 0 {
+            self.users
+                .entry(user.to_owned())
+                .or_default()
+                .push_back((now, allowed));
+        }
+        allowed
+    }
+
+    /// Gives `user` back `cells` charged but never fetched (no request was sent).
+    pub fn refund_user(&mut self, user: &str, mut cells: u32) {
+        let Some(spent) = self.users.get_mut(user) else {
+            return;
+        };
+        while cells > 0
+            && let Some(last) = spent.back_mut()
+        {
+            let back = last.1.min(cells);
+            last.1 -= back;
+            cells -= back;
+            if last.1 == 0 {
+                spent.pop_back();
+            }
+        }
+        if spent.is_empty() {
+            self.users.remove(user);
         }
     }
 
@@ -137,6 +218,11 @@ impl CallBudget {
             minute: self.used_within(now, MINUTE),
             minute_limit: MINUTE_CALLS,
             paused_until: self.paused_until.filter(|&until| until > now),
+            users: {
+                self.forget_idle_users(now);
+                self.users.len()
+            },
+            user_limit: self.user_daily,
         }
     }
 
@@ -210,6 +296,11 @@ impl CallBudget {
         Ledger {
             spent: self.spent.iter().copied().collect(),
             paused_until: self.paused_until,
+            users: self
+                .users
+                .iter()
+                .map(|(user, spent)| (user.clone(), spent.iter().copied().collect()))
+                .collect(),
         }
     }
 }
@@ -268,6 +359,26 @@ impl Calls {
             "Open-Meteo calls"
         );
         Ok(())
+    }
+
+    /// Charges `user` for up to `cells` new cells now, on disk too; returns how many fit.
+    pub async fn charge_user(&mut self, user: &str, cells: u32) -> u32 {
+        let allowed = self
+            .budget
+            .charge_user(user, cells, OffsetDateTime::now_utc());
+        if allowed < cells {
+            tracing::warn!(cells, allowed, "a user's daily forecast cells are used up");
+        }
+        if allowed > 0 {
+            self.save().await;
+        }
+        allowed
+    }
+
+    /// Gives `user` back `cells` that were never fetched, on disk too.
+    pub async fn refund_user(&mut self, user: &str, cells: u32) {
+        self.budget.refund_user(user, cells);
+        self.save().await;
     }
 
     /// Pauses every call until `until`, on disk too.
@@ -364,6 +475,31 @@ mod tests {
     }
 
     #[test]
+    fn caps_the_cells_each_user_makes_us_fetch() {
+        let now = datetime!(2026-12-01 12:00 UTC);
+        let mut budget = CallBudget::new(1000, &Ledger::default()).with_user_limit(10);
+        assert_eq!(budget.charge_user("a", 6, now), 6, "under the cap");
+        assert_eq!(budget.charge_user("a", 6, now), 4, "up to the cap");
+        assert_eq!(budget.charge_user("a", 1, now), 0, "over it");
+        assert_eq!(budget.charge_user("b", 3, now), 3, "other users unaffected");
+        budget.refund_user("a", 4);
+        assert_eq!(
+            budget.charge_user("a", 9, now),
+            4,
+            "cells never fetched are given back"
+        );
+        // A day later the cap is free again, and an idle user is forgotten
+        let later = now + time::Duration::hours(24) + time::Duration::seconds(1);
+        assert_eq!(budget.usage(now).users, 2);
+        assert_eq!(budget.usage(later).users, 0);
+        assert!(budget.ledger().users.is_empty());
+        assert_eq!(budget.charge_user("a", 10, later), 10);
+        // Saved and read back with the calls
+        let restarted = CallBudget::new(1000, &budget.ledger()).with_user_limit(10);
+        assert_eq!(restarted.ledger(), budget.ledger());
+    }
+
+    #[test]
     fn remembers_what_was_spent_before_a_restart() {
         let now = datetime!(2026-12-01 12:00 UTC);
         let saved = Ledger {
@@ -372,6 +508,7 @@ mod tests {
                 (now.unix_timestamp() - 300, 299),
             ],
             paused_until: Some(now.unix_timestamp() + 60),
+            users: BTreeMap::new(),
         };
         let mut budget = CallBudget::new(600, &saved);
         assert_eq!(budget.usage(now).day, 598);

@@ -54,6 +54,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let forecast_url = std::env::var(forecast::FORECAST_ENV)
         .unwrap_or_else(|_| forecast::DEFAULT_FORECAST.to_owned());
     let daily_calls: u32 = from_env(budget::DAILY_CALLS_ENV, budget::DEFAULT_DAILY_CALLS)?;
+    let user_cells: u32 = from_env(
+        budget::USER_DAILY_CELLS_ENV,
+        budget::DEFAULT_USER_DAILY_CELLS,
+    )?;
     if daily_calls > budget::MAX_DAILY_CALLS {
         tracing::warn!(
             daily_calls,
@@ -75,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         radar = %radar_url,
         forecast = %forecast_url,
         daily_calls = daily_calls.min(budget::MAX_DAILY_CALLS),
+        user_cells,
         on_disk = store.is_some(),
         "weather sources"
     );
@@ -82,7 +87,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Serve at once; the radar list is empty until the first fetch, forecasts are fetched on demand
     let forecasts = Arc::new(ForecastCache::new(
         Source::OpenMeteo(ForecastSource::try_new(&forecast_url)?),
-        Calls::new(CallBudget::new(daily_calls, &spent), store.clone()),
+        Calls::new(
+            CallBudget::new(daily_calls, &spent).with_user_limit(user_cells),
+            store.clone(),
+        ),
         store.clone(),
     ));
     forecasts.load().await;

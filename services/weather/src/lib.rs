@@ -29,7 +29,9 @@ use std::time::Duration;
 use aret_auth::{AuthenticatedUser, JwtVerifier};
 use aret_common::openapi::BearerAuth;
 use axum::Router;
-use axum::middleware;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
 /// Shared state of the weather API.
@@ -113,6 +115,19 @@ pub fn router(state: AppState, verifier: Arc<JwtVerifier>) -> Router {
         .route("/v1/route", post(api::route_rain))
         .route("/v1/route/days", post(api::route_days))
         // Every route above needs a logged-in user: a valid session JWT, checked with Kratos's keys
-        .route_layer(middleware::from_extractor_with_state::<AuthenticatedUser, _>(verifier))
+        .route_layer(middleware::from_fn_with_state(verifier, login))
         .with_state(state)
+}
+
+/// Refuses requests without a valid session JWT (401); hands the user to the handlers, which
+/// count the forecast cells each user makes us fetch ([`budget`]).
+async fn login(State(verifier): State<Arc<JwtVerifier>>, request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    match AuthenticatedUser::from_request_parts(&mut parts, &verifier).await {
+        Ok(user) => {
+            parts.extensions.insert(user);
+            next.run(Request::from_parts(parts, body)).await
+        }
+        Err(refused) => refused.into_response(),
+    }
 }

@@ -153,7 +153,7 @@ impl Store {
         match serde_json::from_slice::<Vec<(i64, u32)>>(&bytes) {
             Ok(spent) => Ledger {
                 spent,
-                paused_until: None,
+                ..Ledger::default()
             },
             Err(error) => {
                 tracing::warn!(%error, "unreadable forecast call record ignored");
@@ -294,6 +294,7 @@ mod tests {
         let ledger = Ledger {
             spent: vec![(100, 299)],
             paused_until: Some(160),
+            users: [("0193a1b2".to_owned(), vec![(100, 3)])].into(),
         };
         store.save_calls(&ledger).await.expect("save");
         assert_eq!(store.load_calls().await, ledger);
