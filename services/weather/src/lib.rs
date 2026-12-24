@@ -1,7 +1,7 @@
 //! weather-svc: rain radar, and the forecast along a route for today and the next four days
 //! (aret-backend#26, #27, #108).
 //!
-//! - [`radar`]: Radar-DPC tiles every 5 minutes, the last 2 hours kept.
+//! - [`radar`]: Radar-DPC pictures every 5 minutes while someone looks, the last 2 hours kept.
 //! - [`forecast`] and [`cache`]: Open-Meteo forecasts for 7 km cells, fetched for the cells
 //!   hikers' routes cross (only the cell's centre reaches Open-Meteo, never a hiker's position),
 //!   kept 3 hours and refreshed while hot, under hard caps on the calls ([`budget`]).
