@@ -11,6 +11,7 @@ RUN go get golang.org/x/net@v0.65.0 golang.org/x/crypto@v0.62.0 golang.org/x/tex
       golang.org/x/mod@v0.44.0 github.com/go-jose/go-jose/v3@v3.0.5 github.com/go-jose/go-jose/v4@v4.1.9 \
       github.com/jackc/pgx/v5@v5.13.0 github.com/nyaruka/phonenumbers@v1.8.1 \
       go.opentelemetry.io/otel@v1.48.0 go.opentelemetry.io/otel/sdk@v1.48.0 google.golang.org/grpc@v1.86.0 \
+      github.com/grpc-ecosystem/grpc-gateway/v2@v2.29.0 \
  && go mod tidy \
  && CGO_ENABLED=0 go build -trimpath -buildvcs=false \
       -ldflags "-s -w -X github.com/ory/kratos/driver/config.Version=v26.2.0" -o /kratos .
