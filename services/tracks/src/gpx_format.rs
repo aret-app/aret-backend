@@ -194,6 +194,7 @@ mod tests {
                 completed: true,
                 route: None,
                 break_count: 0,
+                preview: None,
             },
             points: imported.points.iter().copied().map(Into::into).collect(),
             breaks: Vec::new(),

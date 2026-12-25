@@ -390,8 +390,9 @@ async fn insert_points(
     Ok(())
 }
 
-/// Recomputes the summary and geometry of track `id` from all its `points` (in time order). The
-/// distance is computed by PostGIS on the WGS 84 ellipsoid.
+/// Recomputes the summary, geometry and preview of track `id` from all its `points` (in time
+/// order). The distance is computed by PostGIS on the WGS 84 ellipsoid; the preview by
+/// `track_preview` (migration 0005).
 async fn update_stats(
     connection: &mut PgConnection,
     id: Uuid,
@@ -407,7 +408,7 @@ async fn update_stats(
     sqlx::query(
         "UPDATE tracks \
          SET started_at = $2, ended_at = $3, point_count = $4, ascent_m = $5, descent_m = $6, \
-             geom = line.geom, \
+             geom = line.geom, preview = track_preview(line.geom), \
              distance_m = COALESCE(ST_Length(ST_Force2D(line.geom)::geography), 0) \
          FROM (SELECT ST_GeomFromText($7, 4326) AS geom) AS line \
          WHERE tracks.id = $1",
