@@ -1247,3 +1247,136 @@ async fn tombstones_go_with_the_account_and_expire() {
     assert_eq!(left, vec![recent]);
     db.drop_database().await;
 }
+
+// ---- preview line for the cards (aret-app: hikes only on the account)
+
+/// `preview` of each track in the first page of `user`'s list, newest first.
+async fn listed_previews(api: &TestApi, user: Uuid) -> Vec<Value> {
+    let (status, page) = api.send(Some(user), "GET", "/v1/tracks", None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item.get("preview").cloned().unwrap_or(Value::Null))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_preview_follows_the_appended_points_for_the_owner_only() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, stranger, id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+
+    // One point: no line yet, so no preview
+    let batch = json!({ "points": [fix(0, 0.0, Some(1000.0))] });
+    let (status, summary) = api
+        .send(Some(user), "POST", &points_uri(id), Some(batch))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    assert!(summary.get("preview").is_none(), "{summary}");
+    assert_eq!(listed_previews(&api, user).await, vec![Value::Null]);
+
+    let batch = json!({ "points": [fix(5, 1.0, None), fix(10, 2.0, Some(1020.0))] });
+    let (status, summary) = api
+        .send(Some(user), "POST", &points_uri(id), Some(batch))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    let expected = json!([[10.3, 44.0], [10.3, 44.0045], [10.3, 44.009]]);
+    assert_eq!(summary["preview"], expected);
+    assert_eq!(listed_previews(&api, user).await, vec![expected.clone()]);
+    let (_, detail) = api.send(Some(user), "GET", &track_uri(id), None).await;
+    assert_eq!(detail["preview"], expected);
+
+    assert!(listed_previews(&api, stranger).await.is_empty());
+    let (status, _) = api.send(Some(stranger), "GET", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The preview is a column of the track: deleting the track removes it
+    let (status, _) = api.send(Some(user), "DELETE", &track_uri(id), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(listed_previews(&api, user).await.is_empty());
+    db.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_long_track_has_a_capped_rounded_preview_with_both_ends() {
+    let Some(db) = TestDb::try_create(&aret_tracks::db::MIGRATOR).await else {
+        return;
+    };
+    let api = TestApi::new(&db);
+    let (user, id) = (Uuid::new_v4(), Uuid::new_v4());
+    // 5,000 points, one a second, along a diagonal
+    let points: Vec<Value> = (0..5_000)
+        .map(|second| {
+            json!({
+                "lat": 44.0 + f64::from(second) * 0.000_011_111,
+                "lon": 10.3 + f64::from(second) * 0.000_003_333,
+                "ele": 1000.0,
+                "time": format!(
+                    "2026-08-01T{:02}:{:02}:{:02}Z",
+                    8 + second / 3600,
+                    second / 60 % 60,
+                    second % 60
+                ),
+            })
+        })
+        .collect();
+    let body = json!({ "id": id, "title": "Long", "points": points });
+    let (status, summary) = api.send(Some(user), "POST", "/v1/tracks", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{summary}");
+
+    let preview = summary["preview"].as_array().expect("a preview");
+    assert_eq!(preview.len(), aret_tracks::model::MAX_PREVIEW_POINTS);
+    assert_eq!(preview[0], json!([10.3, 44.0]));
+    // 4,999 × 0.000011111 = 0.055543889, 4,999 × 0.000003333 = 0.016661667
+    assert_eq!(preview[63], json!([10.31666, 44.05554]));
+    assert!(
+        summary["preview"].to_string().len() < 1_500,
+        "{}",
+        summary["preview"]
+    );
+    db.drop_database().await;
+}
+
+/// Tracks stored before migration 0005 get their preview from the migration.
+#[tokio::test]
+async fn migration_fills_the_preview_of_existing_tracks() {
+    let before_previews = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(aret_tracks::db::MIGRATOR.migrations[..4].to_vec()),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDb::try_create(&before_previews).await else {
+        return;
+    };
+    let (user, id, single) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO tracks (id, owner_id, started_at, ended_at, distance_m, ascent_m, descent_m, \
+                             point_count, geom) \
+         VALUES ($1, $2, '2026-08-01T08:00:00Z', '2026-08-01T08:00:02Z', 222, 0, 0, 3, \
+                 ST_GeomFromText('LINESTRING ZM (10.3 44.0 1000 1785571200, \
+                                                 10.3000049 44.0010001 1000 1785571201, \
+                                                 10.3 44.002 1000 1785571202)', 4326)), \
+                ($3, $2, '2026-07-01T08:00:00Z', '2026-07-01T08:00:00Z', 0, 0, 0, 1, NULL)",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(single)
+    .execute(&db.pool)
+    .await
+    .expect("insert old tracks");
+
+    aret_tracks::db::migrate(&db.pool).await.expect("migrate");
+
+    let api = TestApi::new(&db);
+    assert_eq!(
+        listed_previews(&api, user).await,
+        vec![
+            json!([[10.3, 44.0], [10.3, 44.001], [10.3, 44.002]]),
+            Value::Null
+        ]
+    );
+    db.drop_database().await;
+}
