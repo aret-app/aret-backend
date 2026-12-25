@@ -3,7 +3,9 @@
 //! each of Italy's ~190 alert zones a level (none, yellow, orange, red) for today and tomorrow, for
 //! storms, floods and landslides, published as GeoJSON on GitHub
 //! (pcm-dpc/DPC-Bollettini-Criticita-Idrogeologica-Idraulica). weather-svc checks for a new one
-//! every 2 hours and tells which alert zones a route crosses on the day of the hike.
+//! every 15 minutes until the day's is in (it lands around 14:30-15:30 Italian time, so until then
+//! tomorrow's alerts are unknown), then every 2 hours for corrections, and tells which alert zones
+//! a route crosses on the day of the hike.
 //!
 //! Safety: an alert-free answer never means safe weather, and when no bulletin covers a day of the
 //! hike (after tomorrow, or none fetched yet) the answer says so instead of listing nothing.
@@ -38,8 +40,11 @@ pub const GITHUB_RAW: &str = "https://raw.githubusercontent.com";
 pub const MARGIN_M: f64 = 5_000.0;
 /// Metres in a degree of latitude (a sphere of 6,371 km): plenty for distances of a few km.
 const METRES_PER_DEGREE: f64 = 111_195.0;
-/// How often to look for a new bulletin: it comes once a day, sometimes corrected later.
+/// How often to look for a new bulletin once the day's is loaded: only corrections come later.
 const CHECK_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
+/// How often to look while the day's bulletin isn't loaded yet: tomorrow's alerts show up within
+/// 15 minutes of its publication (2 GitHub API calls a check, well within its 60 an hour).
+const CHECK_WAITING: Duration = Duration::from_secs(15 * 60);
 
 /// Getting or reading a bulletin failed.
 #[must_use]
@@ -112,6 +117,13 @@ impl AlertCache {
     pub fn has(&self, name: &str) -> bool {
         let days = self.days.read().expect("alert cache lock");
         days.values().any(|bulletin| bulletin.name == name)
+    }
+
+    /// Whether a bulletin issued on `date` is loaded: the only one that covers the day after.
+    pub fn issued_on(&self, date: Date) -> bool {
+        let days = self.days.read().expect("alert cache lock");
+        days.values()
+            .any(|bulletin| issued(&bulletin.name) == Some(date))
     }
 
     /// Drops the days before `date`.
@@ -382,7 +394,8 @@ impl AlertSource {
     }
 }
 
-/// Checks for a new bulletin now and then every 2 hours, forever.
+/// Checks for a new bulletin now and then every 15 minutes until the day's is loaded, every 2
+/// hours after, forever.
 pub async fn run_updates(source: AlertSource, cache: Arc<AlertCache>) {
     loop {
         match source.latest().await {
@@ -400,9 +413,14 @@ pub async fn run_updates(source: AlertSource, cache: Arc<AlertCache>) {
             },
             Err(error) => tracing::warn!(%error, "could not look for a new alert bulletin"),
         }
-        let yesterday = italian_date(OffsetDateTime::now_utc()) - time::Duration::days(1);
-        cache.forget_before(yesterday);
-        tokio::time::sleep(CHECK_EVERY).await;
+        let today = italian_date(OffsetDateTime::now_utc());
+        cache.forget_before(today - time::Duration::days(1));
+        tokio::time::sleep(if cache.issued_on(today) {
+            CHECK_EVERY
+        } else {
+            CHECK_WAITING
+        })
+        .await;
     }
 }
 
@@ -587,6 +605,14 @@ mod tests {
         assert!(!checked);
 
         assert!(cache.has("20261205_1404") && !cache.has("20261206_1400"));
+        // Until the 6th's bulletin is in, the 7th is unknown and the checks come often
+        assert!(cache.issued_on(date!(2026 - 12 - 05)) && !cache.issued_on(date!(2026 - 12 - 06)));
+        cache.set(parse("20261206_1435", date!(2026 - 12 - 07), &geojson()).expect("parse"));
+        assert!(cache.issued_on(date!(2026 - 12 - 06)));
+        assert!(
+            cache.on_route(&across, next_day, next_day).1,
+            "the 7th is checked now"
+        );
         cache.forget_before(date!(2026 - 12 - 07));
         assert!(!cache.has("20261205_1404"));
     }
