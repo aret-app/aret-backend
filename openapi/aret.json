@@ -1711,7 +1711,7 @@
           "weather"
         ],
         "summary": "`POST /v1/route/days`: the route for every departure of today and the next four days.",
-        "description": "For today and the next four days (in Italy), every 30 minutes from 06:00 to 14:00 (today: those still ahead), the walk at the standard CAI pace (DIN 33466 times, as on the route card): where rain becomes likely or a storm is a risk, the peaks, and the conditions at the start, the high point and the end (temperature corrected to each place's elevation with 0.65 °C per 100 m, wind and gusts, cloud, visibility, freezing level against the place's elevation). One request: computed from cached forecast cells (about 7 km across, every place at most 5 km from its cell's centre). A cell covers valley and peak alike: only the temperature is corrected for height, so wind on ridges and conditions on summits can be much worse. Departures past the end of the forecast have no values (`status` `unavailable`, reason `beyond_horizon`). Numbers only: never present an answer as a promise of dry or safe weather.",
+        "description": "For today and the next four days (in Italy), every 30 minutes from 05:00 to 20:00 Italian time (31 a day; today only those after now, from the next half hour, so none after 20:00), the walk at the standard CAI pace (DIN 33466 times, as on the route card): where rain becomes likely or a storm is a risk, the peaks, and the conditions at the start, the high point and the end (temperature corrected to each place's elevation with 0.65 °C per 100 m, wind and gusts, cloud, visibility, freezing level against the place's elevation). One request: computed from cached forecast cells (about 7 km across, every place at most 5 km from its cell's centre). A cell covers valley and peak alike: only the temperature is corrected for height, so wind on ridges and conditions on summits can be much worse. Departures past the end of the forecast have no values (`status` `unavailable`, reason `beyond_horizon`); `covered` is true only when the forecast covers the whole walk. Numbers only: never present an answer as a promise of dry or safe weather.",
         "operationId": "route_days",
         "requestBody": {
           "content": {
@@ -2973,7 +2973,7 @@
             "items": {
               "$ref": "#/components/schemas/RouteDeparture"
             },
-            "description": "Every 30 minutes from 06:00 to 14:00 Italian time (today: only those still ahead)."
+            "description": "Every 30 minutes from 05:00 to 20:00 Italian time, 31 a day; today only those after now\n(from the next half hour), so none late in the evening."
           },
           "alerts": {
             "type": "array",
