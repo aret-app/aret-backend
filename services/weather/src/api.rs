@@ -23,12 +23,6 @@ use crate::schema::{
     RouteRainRequest, RouteSample, UnavailableReason,
 };
 
-/// Planning departures: the first, in Italian time.
-const FIRST_DEPARTURE: time::Time = time::macros::time!(06:00);
-/// Planning departures: one every this many minutes, up to [`LAST_DEPARTURE`].
-const DEPARTURE_STEP_MIN: i64 = 30;
-/// Planning departures: the last, in Italian time.
-const LAST_DEPARTURE: time::Time = time::macros::time!(14:00);
 /// Planning days: today and the next four.
 const PLANNING_DAYS: i64 = 5;
 
@@ -345,17 +339,19 @@ pub async fn route_rain(
 
 /// `POST /v1/route/days`: the route for every departure of today and the next four days.
 #[utoipa::path(post, path = "/v1/route/days", tag = "weather", request_body = RouteDaysRequest,
-    description = "For today and the next four days (in Italy), every 30 minutes from 06:00 to \
-        14:00 (today: those still ahead), the walk at the standard CAI pace (DIN 33466 times, as \
-        on the route card): where rain becomes likely or a storm is a risk, the peaks, and the \
-        conditions at the start, the high point and the end (temperature corrected to each \
-        place's elevation with 0.65 °C per 100 m, wind and gusts, cloud, visibility, freezing \
-        level against the place's elevation). One request: computed from cached forecast cells \
-        (about 7 km across, every place at most 5 km from its cell's centre). A cell covers valley \
-        and peak alike: only the temperature is corrected for height, so wind on ridges and \
-        conditions on summits can be much worse. Departures past the end of the forecast have no \
-        values (`status` `unavailable`, reason `beyond_horizon`). Numbers only: never present an \
-        answer as a promise of dry or safe weather.",
+    description = "For today and the next four days (in Italy), every 30 minutes from 05:00 to \
+        20:00 Italian time (31 a day; today only those after now, from the next half hour, so \
+        none after 20:00), the walk at the standard CAI pace (DIN 33466 times, as on the route \
+        card): where rain becomes likely or a storm is a risk, the peaks, and the conditions at \
+        the start, the high point and the end (temperature corrected to each place's elevation \
+        with 0.65 °C per 100 m, wind and gusts, cloud, visibility, freezing level against the \
+        place's elevation). One request: computed from cached forecast cells (about 7 km across, \
+        every place at most 5 km from its cell's centre). A cell covers valley and peak alike: \
+        only the temperature is corrected for height, so wind on ridges and conditions on summits \
+        can be much worse. Departures past the end of the forecast have no values (`status` \
+        `unavailable`, reason `beyond_horizon`); `covered` is true only when the forecast covers \
+        the whole walk. Numbers only: never present an answer as a promise of dry or safe \
+        weather.",
     responses(
         (status = 200, description = "Days and departures", body = RouteDaysAnswer),
         (status = 400, description = "Bad points, walking time or length", body = ProblemDetails, content_type = "application/problem+json"),
@@ -376,48 +372,37 @@ pub async fn route_days(
         let Some(date) = today.checked_add(time::Duration::days(offset)) else {
             break;
         };
-        let local =
-            crate::alerts::italian_offset(date.midnight().assume_utc() + time::Duration::hours(12));
-        let at = |time: time::Time| {
-            date.with_time(time)
-                .assume_offset(local)
-                .to_offset(time::UtcOffset::UTC)
-        };
-        let (first, last) = (at(FIRST_DEPARTURE), at(LAST_DEPARTURE));
         let mut departures = Vec::new();
-        let mut start = first;
-        while start <= last {
-            if start > now {
-                let samples = route.samples(start, &forecasts);
-                let (any, all) = coverage(&samples);
-                any_values |= any;
-                let (status, reason) = status(any, all, &forecasts, now);
-                let max = |values: Vec<f64>| values.into_iter().reduce(f64::max);
-                departures.push(RouteDeparture {
-                    start,
-                    end: route.end(start),
-                    status,
-                    reason,
-                    covered: all,
-                    rain_likely_from: route::rain_likely_from(&samples),
-                    storm_risk_from: route::storm_risk_from(&samples),
-                    max_probability_pct: max(samples
-                        .iter()
-                        .filter_map(|s| s.probability_pct)
-                        .collect()),
-                    max_precipitation_mm: max(samples
-                        .iter()
-                        .filter_map(|s| s.precipitation_mm)
-                        .collect()),
-                    places: route.places(start, &forecasts),
-                });
-            }
-            start += time::Duration::minutes(DEPARTURE_STEP_MIN);
+        for start in route::departures(date, now) {
+            let samples = route.samples(start, &forecasts);
+            let (any, all) = coverage(&samples);
+            any_values |= any;
+            let (status, reason) = status(any, all, &forecasts, now);
+            let max = |values: Vec<f64>| values.into_iter().reduce(f64::max);
+            departures.push(RouteDeparture {
+                start,
+                end: route.end(start),
+                status,
+                reason,
+                covered: all,
+                rain_likely_from: route::rain_likely_from(&samples),
+                storm_risk_from: route::storm_risk_from(&samples),
+                max_probability_pct: max(samples
+                    .iter()
+                    .filter_map(|s| s.probability_pct)
+                    .collect()),
+                max_precipitation_mm: max(samples
+                    .iter()
+                    .filter_map(|s| s.precipitation_mm)
+                    .collect()),
+                places: route.places(start, &forecasts),
+            });
         }
-        let (alerts, alerts_checked) =
-            state
-                .alerts
-                .on_route(route.points(), first, route.end(last));
+        let (alerts, alerts_checked) = state.alerts.on_route(
+            route.points(),
+            route::departure_at(date, route::FIRST_DEPARTURE),
+            route.end(route::departure_at(date, route::LAST_DEPARTURE)),
+        );
         days.push(RouteDay {
             date: date.to_string(),
             departures,

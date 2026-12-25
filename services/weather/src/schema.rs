@@ -452,7 +452,8 @@ pub struct RouteDeparture {
 pub struct RouteDay {
     /// The day, in Italy (`YYYY-MM-DD`).
     pub date: String,
-    /// Every 30 minutes from 06:00 to 14:00 Italian time (today: only those still ahead).
+    /// Every 30 minutes from 05:00 to 20:00 Italian time, 31 a day; today only those after now
+    /// (from the next half hour), so none late in the evening.
     pub departures: Vec<RouteDeparture>,
     /// Protezione Civile alerts (yellow or higher) on the zones the route crosses or passes
     /// within 5 km of, that day. An empty list never means safe weather.

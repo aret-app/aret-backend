@@ -8,7 +8,7 @@
 
 use geo::Distance;
 use geo::Haversine;
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime, PrimitiveDateTime};
 
 use crate::cache::Forecasts;
 use crate::forecast::Cell;
@@ -25,6 +25,13 @@ pub const MAX_LENGTH_M: f64 = 500_000.0;
 pub const PACE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 /// Rain counts as likely from this chance on, percent.
 pub const LIKELY_PCT: f64 = 50.0;
+/// Planning departures: the first of each day, Italian time.
+pub const FIRST_DEPARTURE: time::Time = time::macros::time!(05:00);
+/// Planning departures: the last of each day, Italian time (a short walk can still start then).
+pub const LAST_DEPARTURE: time::Time = time::macros::time!(20:00);
+/// Planning departures: one every this many minutes from [`FIRST_DEPARTURE`] to
+/// [`LAST_DEPARTURE`], 31 a day.
+pub const DEPARTURE_STEP_MIN: i64 = 30;
 /// Elevation changes smaller than this are GPS or model noise, not climbing.
 const CLIMB_THRESHOLD_M: f64 = 3.0;
 /// Walking speed on the flat (DIN 33466), metres per hour.
@@ -361,6 +368,31 @@ pub fn at_elevation(temperature: f64, forecast_ele: Option<f64>, ele: Option<f64
     (corrected * 10.0).round() / 10.0
 }
 
+/// `time` on `date` in Italy, with the offset in force then: the clocks change at 02:00 or 03:00,
+/// before any departure, so every departure of a DST day has its own day's right offset.
+pub fn departure_at(date: Date, time: time::Time) -> OffsetDateTime {
+    let local = PrimitiveDateTime::new(date, time);
+    // The offset at that wall time read as UTC is off by at most the offset itself: ask again
+    let guess = crate::alerts::italian_offset(local.assume_utc());
+    local.assume_offset(crate::alerts::italian_offset(local.assume_offset(guess)))
+}
+
+/// The planning departures on `date` (in Italy) still ahead of `now`: every
+/// [`DEPARTURE_STEP_MIN`] from [`FIRST_DEPARTURE`] to [`LAST_DEPARTURE`]. Today they begin at the
+/// next half hour after `now` (14:46: from 15:00); after the last, there are none.
+pub fn departures(date: Date, now: OffsetDateTime) -> Vec<OffsetDateTime> {
+    let count = (LAST_DEPARTURE - FIRST_DEPARTURE).whole_minutes() / DEPARTURE_STEP_MIN;
+    (0..=count)
+        .map(|i| {
+            departure_at(
+                date,
+                FIRST_DEPARTURE + time::Duration::minutes(i * DEPARTURE_STEP_MIN),
+            )
+        })
+        .filter(|&start| start > now)
+        .collect()
+}
+
 fn arrival(start: OffsetDateTime, hours: f64) -> OffsetDateTime {
     let arrival = start + time::Duration::seconds_f64(hours * 3600.0);
     arrival.replace_millisecond(0).unwrap_or(arrival)
@@ -608,6 +640,72 @@ mod tests {
         .places(datetime!(2026-08-01 11:30 UTC), &forecasts);
         assert_eq!(places.len(), 2);
         assert_eq!(places[0].temperature_c, Some(5.0));
+    }
+
+    /// `departures` as Italian wall-clock "HH:MM".
+    fn local_times(departures: &[OffsetDateTime]) -> Vec<String> {
+        departures
+            .iter()
+            .map(|d| {
+                let local = d.to_offset(crate::alerts::italian_offset(*d));
+                format!("{:02}:{:02}", local.hour(), local.minute())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn departs_every_half_hour_from_5_to_20() {
+        let day = time::macros::date!(2026 - 12 - 27);
+        let all = departures(day, datetime!(2026-12-25 10:00 UTC));
+        assert_eq!(all.len(), 31);
+        let times = local_times(&all);
+        assert_eq!((times[0].as_str(), times[1].as_str()), ("05:00", "05:30"));
+        assert_eq!(times.last().map(String::as_str), Some("20:00"));
+        assert_eq!(all[0], datetime!(2026-12-27 04:00 UTC), "CET, +1");
+        assert!(
+            all.windows(2)
+                .all(|w| w[1] - w[0] == time::Duration::minutes(30))
+        );
+    }
+
+    #[test]
+    fn today_starts_at_the_next_half_hour() {
+        let day = time::macros::date!(2026 - 07 - 10);
+        // 14:46 in Italy (CEST, +2): from 15:00 to 20:00
+        let left = local_times(&departures(day, datetime!(2026-07-10 14:46 +2)));
+        assert_eq!(left.len(), 11);
+        assert_eq!(left.first().map(String::as_str), Some("15:00"));
+        // On the half hour itself: that one has gone
+        let left = local_times(&departures(day, datetime!(2026-07-10 15:00 +2)));
+        assert_eq!(left.first().map(String::as_str), Some("15:30"));
+        // Late evening: none left today, all of tomorrow
+        assert!(departures(day, datetime!(2026-07-10 20:10 +2)).is_empty());
+        let tomorrow = time::macros::date!(2026 - 07 - 11);
+        assert_eq!(
+            departures(tomorrow, datetime!(2026-07-10 20:10 +2)).len(),
+            31
+        );
+    }
+
+    #[test]
+    fn dst_days_keep_italian_times() {
+        let before = datetime!(2027-01-01 00:00 UTC);
+        // Clocks forward on 28 March 2027 at 02:00: every departure in CEST (+2)
+        let spring = departures(time::macros::date!(2027 - 03 - 28), before);
+        assert_eq!(spring.len(), 31);
+        assert_eq!(spring[0], datetime!(2027-03-28 03:00 UTC));
+        assert_eq!(spring[30], datetime!(2027-03-28 18:00 UTC));
+        // Clocks back on 31 October 2027 at 03:00: every departure in CET (+1)
+        let autumn = departures(time::macros::date!(2027 - 10 - 31), before);
+        assert_eq!(autumn.len(), 31);
+        assert_eq!(autumn[0], datetime!(2027-10-31 04:00 UTC));
+        assert_eq!(autumn[30], datetime!(2027-10-31 19:00 UTC));
+        for day in [spring, autumn] {
+            assert!(
+                day.windows(2)
+                    .all(|w| w[1] - w[0] == time::Duration::minutes(30))
+            );
+        }
     }
 
     #[test]

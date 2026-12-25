@@ -309,9 +309,33 @@ async fn plans_five_days_of_departures_in_one_request() {
         let date = today + time::Duration::days(i as i64);
         assert_eq!(day["date"], date.to_string());
     }
-    // From tomorrow, every 30 minutes from 06:00 to 14:00: 17 departures
+    // From tomorrow, every 30 minutes from 05:00 to 20:00: 31 departures
     let tomorrow = days[1]["departures"].as_array().expect("departures");
-    assert_eq!(tomorrow.len(), 17);
+    assert_eq!(tomorrow.len(), 31);
+    let local = |departure: &Value| {
+        let start = OffsetDateTime::parse(
+            departure["start"].as_str().expect("start"),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .expect("time");
+        (
+            start,
+            start.to_offset(aret_weather::alerts::italian_offset(start)),
+        )
+    };
+    let last = local(&tomorrow[30]).1;
+    assert_eq!((last.hour(), last.minute()), (20, 0));
+    // Today: only those ahead, from the next half hour, never one already gone
+    let now = OffsetDateTime::now_utc();
+    let today = days[0]["departures"].as_array().expect("departures");
+    assert!(today.len() <= 31);
+    for departure in today {
+        let (start, at) = local(departure);
+        assert!(start > now && at.minute() % 30 == 0 && (5..=20).contains(&at.hour()));
+    }
+    if let Some(first) = today.first() {
+        assert!(local(first).0 - now <= time::Duration::minutes(30));
+    }
     let first = &tomorrow[0];
     let start = OffsetDateTime::parse(
         first["start"].as_str().expect("start"),
@@ -319,7 +343,7 @@ async fn plans_five_days_of_departures_in_one_request() {
     )
     .expect("time");
     let local = start.to_offset(aret_weather::alerts::italian_offset(start));
-    assert_eq!((local.hour(), local.minute()), (6, 0));
+    assert_eq!((local.hour(), local.minute()), (5, 0));
     assert_eq!(first["status"], "ok");
     assert_eq!(first["covered"], true);
     // Start, high point and end, the temperature moved from the cell's 1,000 m to each place
@@ -341,9 +365,9 @@ async fn plans_five_days_of_departures_in_one_request() {
         .collect();
     assert!(all.iter().any(|d| d["rain_likely_from"].is_object()));
     assert!(all.iter().any(|d| d["max_probability_pct"] == 80.0));
-    // Asked again: served from the cache, no call per departure or per request
+    // Asked again: served from the cache, no call per departure (155) or per request
     call_json(&app, post_json("/v1/route/days", &body)).await;
-    assert_eq!(asked.requests(), 1);
+    assert_eq!((asked.requests(), asked.locations()), (1, cells));
 }
 
 #[tokio::test]
