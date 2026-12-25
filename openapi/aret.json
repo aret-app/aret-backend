@@ -4513,8 +4513,8 @@
                 "format": "double"
               }
             },
-            "description": "The line for a small drawing of the hike: at most 64 of its points as `[lon, lat]`, evenly\nspaced, with the first and the last, rounded to 5 decimals. Absent for a track with fewer\nthan 2 points.",
-            "maxItems": 64
+            "description": "The line for a small drawing of the hike, as `[lon, lat]` rounded to 5 decimals: its points\nsimplified with Douglas–Peucker at 5 m, so every bend and switchback keeps its corner, with\nthe first and the last; at most 1,000 points. Absent for a track with fewer than 2 points.",
+            "maxItems": 1000
           }
         }
       },

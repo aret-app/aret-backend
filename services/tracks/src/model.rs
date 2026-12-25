@@ -17,8 +17,9 @@ const ELEVATION_RANGE_M: std::ops::RangeInclusive<f64> = -500.0..=9_000.0;
 pub const MAX_BATCH_POINTS: usize = 5_000;
 /// Most breaks in one batch of `POST /v1/tracks/{id}/points`.
 pub const MAX_BATCH_BREAKS: usize = 1_000;
-/// Most points in [`TrackSummary::preview`] (`track_preview` in migration 0005).
-pub const MAX_PREVIEW_POINTS: usize = 64;
+/// Most points in [`TrackSummary::preview`] (`track_preview` in migration 0005): a safety cap
+/// against pathological input; a real hike has a few hundred.
+pub const MAX_PREVIEW_POINTS: usize = 1_000;
 /// Longest route reference, in characters.
 pub const MAX_ROUTE_REF_CHARS: usize = 200;
 /// Accepted ground speed in m/s: anything a phone can record, even from an aircraft.
@@ -370,12 +371,12 @@ pub struct TrackSummary {
     pub route: Option<RouteRef>,
     /// Number of breaks.
     pub break_count: i32,
-    /// The line for a small drawing of the hike: at most 64 of its points as `[lon, lat]`, evenly
-    /// spaced, with the first and the last, rounded to 5 decimals. Absent for a track with fewer
-    /// than 2 points.
+    /// The line for a small drawing of the hike, as `[lon, lat]` rounded to 5 decimals: its points
+    /// simplified with Douglas–Peucker at 5 m, so every bend and switchback keeps its corner, with
+    /// the first and the last; at most 1,000 points. Absent for a track with fewer than 2 points.
     #[sqlx(json(nullable))]
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(max_items = 64)]
+    #[schema(max_items = 1000)]
     pub preview: Option<Vec<[f64; 2]>>,
 }
 

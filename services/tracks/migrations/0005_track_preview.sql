@@ -2,19 +2,30 @@
 -- on the account). Stored, not computed per request: a list of 100 tracks of 5,000 points would read
 -- 500,000 points; with the column it reads 100 short JSON arrays.
 
--- At most 64 of the line's points, evenly spaced by index and always with the first and the last,
--- as [lon, lat] rounded to 5 decimals (about 1 m). NULL for a NULL line (fewer than 2 points).
+-- The line simplified with Douglas–Peucker at 5 m (about a phone's GPS accuracy: every bend that
+-- leaves the straight line by more, switchbacks included, keeps its corner), as [lon, lat] rounded
+-- to 5 decimals (about 1 m). Longitudes are scaled by cos(latitude) of the start first, so the
+-- tolerance is 5 m in every direction. At most 1,000 points, evenly picked by index, against
+-- pathological input (GPS noise of many metres at one fix a second). NULL for a NULL line.
 CREATE FUNCTION track_preview(line geometry) RETURNS jsonb
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
+    WITH squeeze AS (
+        SELECT greatest(cos(radians(ST_Y(ST_StartPoint(line)))), 0.01) AS across
+    ), simple AS (
+        -- 111,320 m per degree of latitude; `true` keeps a line that collapses (a hiker standing still)
+        SELECT ST_Scale(ST_Simplify(ST_Scale(ST_Force2D(line), across, 1), 5 / 111320.0, true),
+                        1 / across, 1) AS geom
+        FROM squeeze
+    ), sized AS (
+        SELECT geom, ST_NPoints(geom) AS total, least(ST_NPoints(geom), 1000) AS kept FROM simple
+    )
     SELECT jsonb_agg(
-               jsonb_build_array(round(ST_X(dump.geom)::numeric, 5),
-                                 round(ST_Y(dump.geom)::numeric, 5))
-               ORDER BY dump.path)
-    FROM ST_DumpPoints(line) AS dump
-    WHERE dump.path[1] IN (
-        SELECT 1 + round(step * (ST_NPoints(line) - 1) / 63.0)::integer
-        FROM generate_series(0, 63) AS step)
+               jsonb_build_array(round(ST_X(point)::numeric, 5), round(ST_Y(point)::numeric, 5))
+               ORDER BY step)
+    FROM sized, generate_series(0, sized.kept - 1) AS step,
+         ST_PointN(sized.geom, 1 + round(step * (sized.total - 1) / (sized.kept - 1.0))::integer)
+             AS point
 $$;
 
 -- Written with the geometry on every save and batch (`store::update_stats`); goes with the row.
