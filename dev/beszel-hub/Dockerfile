@@ -2,7 +2,7 @@
 # image was built with versions the security audit flags (aret-infra). Same steps as Beszel's own
 # release (internal/dockerfile_hub and its docker-images workflow). Drop it for the official image
 # once a Beszel release is built with them.
-FROM oven/bun:1.4.5 AS site
+FROM oven/bun:1.5.0 AS site
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates
 RUN git clone --depth 1 --branch v0.21.2 https://github.com/henrygd/beszel /src
 WORKDIR /src/internal/site
